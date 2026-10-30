@@ -10,7 +10,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// Batcher coalesces messages from the same Guest within a sliding time window
+// Batcher coalesces messages from the same Guest within a fixed time window
 // and judges them as a group. This lets the LLM catch advertising that is
 // split across several innocent-looking messages — any single message in
 // isolation may look fine, but the concatenated text reveals the pitch.
@@ -19,10 +19,11 @@ import (
 // each item's OnApprove (NORMAL) or OnReject (AD) callback. Fail-open: any
 // judge error flushes the batch as NORMAL.
 type Batcher struct {
-	judge          Judge
-	window         time.Duration
-	judgeTimeout   time.Duration
-	logger         *zap.Logger
+	judge            Judge
+	profileInspector *ProfileInspector
+	window           time.Duration
+	judgeTimeout     time.Duration
+	logger           *zap.Logger
 
 	mu      sync.Mutex
 	batches map[BatchKey]*batchState
@@ -47,12 +48,21 @@ type BatchedItem struct {
 	// item (IsFirst=true) is responsible for the single user-facing
 	// notification — subsequent items should only audit.
 	OnReject func(meta RejectMeta)
+
+	// Profile metadata is optional; an ineligible zero-value Sender disables
+	// profile inspection for legacy callers.
+	MessageID         int64
+	HasMedia          bool
+	Sender            SenderSnapshot
+	ProfileLoader     ProfileLoader
+	OnProfileDetected func(ProfileEvent)
 }
 
 type RejectMeta struct {
 	IsFirst   bool   // true on the first item only — use to send a single notification
 	BatchSize int    // total items in the batch (use for plural wording)
-	Reason    string // model-supplied short reason
+	Reason    string // model-supplied body reason or fixed safe profile-bait reason
+	Kind      string // "message" for body AD, "profile_bait" for profile AD
 }
 
 type batchState struct {
@@ -60,19 +70,34 @@ type batchState struct {
 	items []*BatchedItem
 }
 
-// NewBatcher builds a Batcher. window is the buffering delay applied to every
-// incoming message before its batch is judged.
-func NewBatcher(judge Judge, window time.Duration, logger *zap.Logger) *Batcher {
+type BatcherOption func(*Batcher)
+
+// WithProfileInspector enables the optional second-stage profile check.
+func WithProfileInspector(inspector *ProfileInspector) BatcherOption {
+	return func(b *Batcher) {
+		b.profileInspector = inspector
+	}
+}
+
+// NewBatcher builds a Batcher. window starts with the first message in a batch;
+// subsequent messages join that batch without extending its buffering delay.
+func NewBatcher(judge Judge, window time.Duration, logger *zap.Logger, options ...BatcherOption) *Batcher {
 	if window <= 0 {
 		window = 5 * time.Second
 	}
-	return &Batcher{
+	b := &Batcher{
 		judge:        judge,
 		window:       window,
 		judgeTimeout: 30 * time.Second,
 		logger:       logger,
 		batches:      make(map[BatchKey]*batchState),
 	}
+	for _, option := range options {
+		if option != nil {
+			option(b)
+		}
+	}
+	return b
 }
 
 // Submit adds an item to the batch identified by key. If no batch exists for
@@ -95,18 +120,18 @@ func (b *Batcher) Submit(key BatchKey, item *BatchedItem) {
 		state = &batchState{}
 		b.batches[key] = state
 		state.timer = time.AfterFunc(b.window, func() {
-			b.flush(key)
+			b.flush(key, state)
 		})
 	}
 	state.items = append(state.items, item)
 }
 
-// flush is invoked by the per-batch timer. Pops the batch from the map under
-// lock, then runs the judge and dispatches outside the lock.
-func (b *Batcher) flush(key BatchKey) {
+// flush is invoked by the per-batch timer. Pops only that timer's batch under
+// lock, ignoring stale callbacks, then judges and dispatches outside the lock.
+func (b *Batcher) flush(key BatchKey, expected *batchState) {
 	b.mu.Lock()
 	state, ok := b.batches[key]
-	if !ok {
+	if !ok || state != expected {
 		b.mu.Unlock()
 		return
 	}
@@ -155,6 +180,23 @@ func (b *Batcher) dispatch(key BatchKey, items []*BatchedItem, runJudge bool) {
 		return
 	}
 
+	kind := "message"
+	if !result.IsAd {
+		if event, profileAD := b.profileInspector.Check(ctx, key, items); profileAD {
+			for _, it := range items {
+				if it.OnProfileDetected != nil {
+					it.OnProfileDetected(event)
+					break
+				}
+			}
+			if event.Mode == "block" {
+				result.IsAd = true
+				result.Reason = "profile-bait advertising"
+				kind = "profile_bait"
+			}
+		}
+	}
+
 	if !result.IsAd {
 		b.logger.Debug("adfilter batcher: classified NORMAL",
 			zap.String("bot_id", key.BotID.String()),
@@ -174,7 +216,7 @@ func (b *Batcher) dispatch(key BatchKey, items []*BatchedItem, runJudge bool) {
 		zap.String("reason", result.Reason),
 		zap.String("raw", result.Raw))
 
-	meta := RejectMeta{BatchSize: len(items), Reason: result.Reason}
+	meta := RejectMeta{BatchSize: len(items), Reason: result.Reason, Kind: kind}
 	for i, it := range items {
 		m := meta
 		m.IsFirst = i == 0

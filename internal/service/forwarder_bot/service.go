@@ -2,15 +2,12 @@ package forwarder_bot
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
 	"sync"
-	"time"
 
 	"go-telegram-forwarder-bot/internal/config"
-	"go-telegram-forwarder-bot/internal/models"
 	"go-telegram-forwarder-bot/internal/repository"
 	"go-telegram-forwarder-bot/internal/service/adfilter"
 	"go-telegram-forwarder-bot/internal/service/blacklist"
@@ -35,7 +32,7 @@ type Service struct {
 	messageMappingRepo           repository.MessageMappingRepository
 	userRepo                     repository.UserRepository
 	auditLogRepo                 repository.AuditLogRepository
-	messageForwarder             *message.Forwarder
+	messageForwarder             guestMessageForwarder
 	blacklistService             *blacklist.Service
 	statsService                 *statistics.Service
 	llmBatcher                   *adfilter.Batcher
@@ -429,106 +426,17 @@ func (s *Service) containsAdContent(message *gotgbot.Message) (bool, string) {
 	return true, reasonStr
 }
 
-// enqueueLLMBatch hands this message to the LLM ad-filter batcher and
-// returns immediately. Forwarding (or rejection) happens later when the
-// batcher's window closes and the judge has decided.
-//
-// On NORMAL: messageForwarder.ForwardToRecipients runs from the batcher's
-// goroutine, just as it would have synchronously.
-// On AD: every message in the batch is dropped and audit-logged; the Guest
-// receives a single notification (delivered via the first item's OnReject).
-func (s *Service) enqueueLLMBatch(b *gotgbot.Bot, message *gotgbot.Message, userID, chatID, messageID int64) {
-	text := strings.TrimSpace(message.Text)
-	if text == "" {
-		text = strings.TrimSpace(message.Caption)
-	}
-
-	approve := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		result, err := s.messageForwarder.ForwardToRecipients(ctx, b, s.botID, chatID, message)
-		if err != nil {
-			s.logger.Error("LLM ad filter: forward after approve failed",
-				zap.String("bot_id", s.botID.String()),
-				zap.Int64("message_id", messageID),
-				zap.Error(err))
-			return
-		}
-		if result != nil && result.FailureCount > 0 {
-			s.logger.Warn("LLM ad filter: some recipients failed after approve",
-				zap.String("bot_id", s.botID.String()),
-				zap.Int64("message_id", messageID),
-				zap.Int("success", result.SuccessCount),
-				zap.Int("failures", result.FailureCount))
-		}
-	}
-
-	reject := func(meta adfilter.RejectMeta) {
-		s.writeLLMAdAuditLog(userID, messageID, meta.Reason, text)
-		if !meta.IsFirst {
-			return
-		}
-		notice := "Your message was not forwarded because it was identified as advertising content."
-		if meta.BatchSize > 1 {
-			notice = fmt.Sprintf(
-				"%d of your recent messages were not forwarded because they were identified as advertising content.",
-				meta.BatchSize,
-			)
-		}
-		if _, err := b.SendMessage(chatID, notice, nil); err != nil {
-			s.logger.Warn("LLM ad filter: failed to send block notification",
-				zap.String("bot_id", s.botID.String()),
-				zap.Int64("chat_id", chatID),
-				zap.Error(err))
-		}
-	}
-
-	s.llmBatcher.Submit(
-		adfilter.BatchKey{BotID: s.botID, UserID: userID},
-		&adfilter.BatchedItem{Text: text, OnApprove: approve, OnReject: reject},
-	)
-}
-
-func (s *Service) writeLLMAdAuditLog(userID, messageID int64, reason, truncatedText string) {
-	user, err := s.userRepo.GetByTelegramUserID(userID)
-	if err != nil || user == nil {
-		return
-	}
-	details, _ := json.Marshal(map[string]interface{}{
-		"bot_id":         s.botID.String(),
-		"guest_user_id":  userID,
-		"message_id":     messageID,
-		"reason":         reason,
-		"truncated_text": truncateForAudit(truncatedText),
-	})
-	if logErr := s.auditLogRepo.Create(&models.AuditLog{
-		UserID:       &user.ID,
-		ActionType:   models.AuditLogActionLLMAdBlocked,
-		ResourceType: "forwarder_bot",
-		ResourceID:   s.botID,
-		Details:      string(details),
-	}); logErr != nil {
-		s.logger.Warn("LLM ad filter: failed to write audit log", zap.Error(logErr))
-	}
-}
-
-func truncateForAudit(s string) string {
-	const max = 500
-	runes := []rune(s)
-	if len(runes) <= max {
-		return s
-	}
-	return string(runes[:max]) + "…"
-}
-
 func (s *Service) HandleMessage(ctx context.Context, b *gotgbot.Bot, update *ext.Context) error {
+	if update == nil || update.EffectiveMessage == nil || update.EffectiveMessage.From == nil {
+		return nil
+	}
 	message := update.EffectiveMessage
-	chatID := update.EffectiveChat.Id
-	userID := update.EffectiveUser.Id
+	chatID := message.Chat.Id
+	userID := message.From.Id
 	messageID := message.MessageId
 
 	// Update commands menu for user (only for private chats)
-	if update.EffectiveChat.Type == "private" {
+	if message.Chat.Type == "private" {
 		s.updateCommands(ctx, b)
 	}
 
@@ -568,114 +476,41 @@ func (s *Service) HandleMessage(ctx context.Context, b *gotgbot.Bot, update *ext
 		return s.HandleReply(ctx, b, update)
 	}
 
-	// Check if user is blacklisted
-	s.logger.Debug("Checking if user is blacklisted",
-		zap.String("bot_id", s.botID.String()),
-		zap.Int64("user_id", userID))
-	isBlacklisted, err := s.blacklistService.IsBlacklisted(s.botID, userID)
-	if err != nil {
-		s.logger.Warn("Failed to check blacklist", zap.Error(err))
-	} else if isBlacklisted {
-		s.logger.Debug("User is blacklisted, ignoring message",
-			zap.String("bot_id", s.botID.String()),
-			zap.Int64("user_id", userID),
-			zap.Int64("message_id", messageID))
-		return nil
-	}
-	s.logger.Debug("User is not blacklisted, proceeding with forwarding",
-		zap.String("bot_id", s.botID.String()),
-		zap.Int64("user_id", userID),
-		zap.Int64("message_id", messageID))
-
-	// Check for ad content if ad filter is enabled
-	if s.config.AdFilter.Enabled {
-		hasAd, reason := s.containsAdContent(message)
-		if hasAd {
-			s.logger.Debug("Message contains ad content, blocking",
-				zap.String("bot_id", s.botID.String()),
-				zap.Int64("user_id", userID),
-				zap.Int64("message_id", messageID),
-				zap.String("reason", reason))
-
-			// Notify guest about blocked message
-			var notificationText string
-			switch reason {
-			case "mention":
-				notificationText = "Your message was not forwarded because it contains a mention (@username)."
-			case "link":
-				notificationText = "Your message was not forwarded because it contains a link (http/https)."
-			case "button":
-				notificationText = "Your message was not forwarded because it contains buttons."
-			case "via bot":
-				notificationText = "Your message was not forwarded because it was sent via another bot."
-			default:
-				// Handle combinations: replace " or " with ", " for better readability
-				reasonDisplay := strings.ReplaceAll(reason, " or ", ", ")
-				notificationText = fmt.Sprintf("Your message was not forwarded because it contains %s.", reasonDisplay)
-			}
-
-			_, err := b.SendMessage(chatID, notificationText, nil)
-			if err != nil {
-				s.logger.Warn("Failed to send ad filter notification",
-					zap.String("bot_id", s.botID.String()),
-					zap.Int64("user_id", userID),
-					zap.Int64("chat_id", chatID),
-					zap.Error(err))
-			}
-			return nil
-		}
-	}
-
-	// Second-tier ad filter: LLM judge for messages that passed rule-based checks.
-	// Only runs when the batcher is configured AND this bot has the per-bot
-	// toggle on (Superuser-controlled via /manage). The batcher buffers
-	// messages from this Guest for a few seconds, judges them as a group,
-	// then either forwards them all or drops the whole batch. Fail-open on
-	// LLM errors. Return here so the message is NOT forwarded synchronously
-	// — the batcher dispatches forwarding later from its own goroutine.
-	if s.llmBatcher != nil {
-		bot, err := s.botRepo.GetByID(s.botID)
-		if err != nil {
-			s.logger.Warn("LLM ad filter: failed to load bot record, skipping batch",
-				zap.String("bot_id", s.botID.String()),
-				zap.Error(err))
-		} else if bot.LLMAdFilterEnabled {
-			s.enqueueLLMBatch(b, message, userID, chatID, messageID)
-			return nil
-		}
-	}
-
-	// Forward message to all recipients
-	s.logger.Debug("Forwarding message to recipients",
-		zap.String("bot_id", s.botID.String()),
-		zap.Int64("message_id", messageID),
-		zap.Int64("guest_chat_id", chatID))
-	result, err := s.messageForwarder.ForwardToRecipients(ctx, b, s.botID, chatID, message)
-	if err != nil {
-		s.logger.Error("Failed to forward message", zap.Error(err))
-		return err
-	}
-
-	s.logger.Debug("Message forwarding completed",
-		zap.String("bot_id", s.botID.String()),
-		zap.Int64("message_id", messageID),
-		zap.Int("success_count", result.SuccessCount),
-		zap.Int("failure_count", result.FailureCount))
-
-	if result.FailureCount > 0 {
-		s.logger.Warn("Some messages failed to forward",
+	approve := func(callCtx context.Context) error {
+		s.logger.Debug("Forwarding message to recipients",
 			zap.String("bot_id", s.botID.String()),
 			zap.Int64("message_id", messageID),
-			zap.Int("success", result.SuccessCount),
-			zap.Int("failures", result.FailureCount))
+			zap.Int64("guest_chat_id", chatID))
+		result, err := s.messageForwarder.ForwardToRecipients(callCtx, b, s.botID, chatID, message)
+		if err != nil {
+			s.logger.Error("Failed to forward message", zap.Error(err))
+			return err
+		}
+		if result != nil {
+			s.logger.Debug("Message forwarding completed",
+				zap.String("bot_id", s.botID.String()),
+				zap.Int64("message_id", messageID),
+				zap.Int("success_count", result.SuccessCount),
+				zap.Int("failure_count", result.FailureCount))
+			if result.FailureCount > 0 {
+				s.logger.Warn("Some messages failed to forward",
+					zap.String("bot_id", s.botID.String()),
+					zap.Int64("message_id", messageID),
+					zap.Int("success", result.SuccessCount),
+					zap.Int("failures", result.FailureCount))
+			}
+		}
+		return nil
 	}
-
-	return nil
+	return s.reviewGuestInbound(ctx, b, message, approve)
 }
 
 func (s *Service) HandleReply(ctx context.Context, b *gotgbot.Bot, update *ext.Context) error {
+	if update == nil || update.EffectiveMessage == nil || update.EffectiveMessage.From == nil {
+		return nil
+	}
 	replyMessage := update.EffectiveMessage
-	chatID := update.EffectiveChat.Id
+	chatID := replyMessage.Chat.Id
 	messageID := replyMessage.MessageId
 	replyToMessageID := int64(0)
 	if replyMessage.ReplyToMessage != nil {
@@ -720,19 +555,6 @@ func (s *Service) HandleReply(ctx context.Context, b *gotgbot.Bot, update *ext.C
 		zap.Int64("guest_chat_id", chatID),
 		zap.Int64("reply_to_message_id", replyToMessageID))
 
-	// Check if user is blacklisted
-	userID := update.EffectiveUser.Id
-	isBlacklisted, err := s.blacklistService.IsBlacklisted(s.botID, userID)
-	if err != nil {
-		s.logger.Warn("Failed to check blacklist", zap.Error(err))
-	} else if isBlacklisted {
-		s.logger.Debug("User is blacklisted, ignoring reply",
-			zap.String("bot_id", s.botID.String()),
-			zap.Int64("user_id", userID),
-			zap.Int64("message_id", messageID))
-		return nil
-	}
-
 	// Find all message mappings for the replied message
 	mappings, err := s.messageMappingRepo.GetAllByGuestMessage(s.botID, chatID, replyToMessageID)
 	if err != nil {
@@ -759,36 +581,31 @@ func (s *Service) HandleReply(ctx context.Context, b *gotgbot.Bot, update *ext.C
 		zap.Int64("reply_to_message_id", replyToMessageID),
 		zap.Int("mapping_count", len(mappings)))
 
-	// Forward reply to all corresponding recipients
-	for _, mapping := range mappings {
+	targets := make([]int64, len(mappings))
+	for index, mapping := range mappings {
+		targets[index] = mapping.RecipientChatID
+	}
+	approve := guestReplyApproval(targets, func(callCtx context.Context, target int64) error {
 		s.logger.Debug("Forwarding guest reply to recipient",
 			zap.String("bot_id", s.botID.String()),
 			zap.Int64("message_id", messageID),
-			zap.Int64("recipient_chat_id", mapping.RecipientChatID))
-
+			zap.Int64("recipient_chat_id", target))
 		err := s.messageForwarder.ForwardGuestReplyToRecipient(
-			ctx,
-			b,
-			s.botID,
-			chatID,
-			messageID,
-			replyToMessageID,
-			mapping.RecipientChatID,
+			callCtx, b, s.botID, chatID, messageID, replyToMessageID, target,
 		)
-
-		if err != nil {
-			s.logger.Warn("Failed to forward guest reply to recipient",
-				zap.String("bot_id", s.botID.String()),
-				zap.Int64("recipient_chat_id", mapping.RecipientChatID),
-				zap.Error(err))
-		} else {
+		if err == nil {
 			s.logger.Debug("Guest reply forwarded to recipient successfully",
 				zap.String("bot_id", s.botID.String()),
-				zap.Int64("recipient_chat_id", mapping.RecipientChatID))
+				zap.Int64("recipient_chat_id", target))
 		}
-	}
-
-	return nil
+		return err
+	}, func(target int64, err error) {
+		s.logger.Warn("Failed to forward guest reply to recipient",
+			zap.String("bot_id", s.botID.String()),
+			zap.Int64("recipient_chat_id", target),
+			zap.Error(err))
+	})
+	return s.reviewGuestInbound(ctx, b, replyMessage, approve)
 }
 
 func (s *Service) HandleCommand(ctx context.Context, b *gotgbot.Bot, update *ext.Context) error {

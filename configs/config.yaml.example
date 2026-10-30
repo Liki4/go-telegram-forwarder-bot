@@ -62,8 +62,10 @@ ad_filter:
 # Messages from the same Guest are *batched* over a short window and judged
 # as a group, so multi-message ads ("hey check this out" / "VPN service" /
 # "contact me") that look fine one-by-one are caught when concatenated.
-# Cost of batching: every Guest message is delayed by batch_window_seconds
-# before it reaches the recipients.
+# Cost of batching: a batch's messages wait the fixed batch_window_seconds
+# (set by the first message in the batch) plus the body LLM judge time — and,
+# when profile_bait inspects a greeting-only batch, the optional profile
+# checks. Later messages in the same window do not each wait a full window.
 #
 # This block configures the provider globally. The per-bot toggle is then
 # controlled by Superusers via the /manage menu (View Bot → "Enable LLM Ad
@@ -80,6 +82,10 @@ ad_filter:
 #   timeout_seconds: 10            # per-request timeout; default 10
 #   max_text_chars: 500            # truncate message text before sending; default 500
 #   batch_window_seconds: 5        # buffer Guest messages for N seconds; default 5
+#   profile_bait:                  # separate profile-bait check for greeting-only guest batches
+#     mode: "off"                  # off / observe / block; default off
+#     cache_ttl_seconds: 300       # TTL for cached profile bio lookups; default 300
+#     lookup_timeout_seconds: 3    # per-lookup timeout; default 3
 #
 # OpenAI / OpenAI-compatible example (also covers vLLM, ollama, OpenRouter, etc.):
 # llm_ad_filter:
@@ -90,4 +96,8 @@ ad_filter:
 #   timeout_seconds: 10
 #   max_text_chars: 500
 #   batch_window_seconds: 5
+#   profile_bait:
+#     mode: "off"                  # off / observe / block
+#     cache_ttl_seconds: 300
+#     lookup_timeout_seconds: 3
 

@@ -77,6 +77,40 @@ func setDefaults() {
 	viper.SetDefault("llm_ad_filter.timeout_seconds", 10)
 	viper.SetDefault("llm_ad_filter.max_text_chars", 500)
 	viper.SetDefault("llm_ad_filter.batch_window_seconds", 5)
+
+	viper.SetDefault("llm_ad_filter.profile_bait.mode", "off")
+	viper.SetDefault("llm_ad_filter.profile_bait.cache_ttl_seconds", 300)
+	viper.SetDefault("llm_ad_filter.profile_bait.lookup_timeout_seconds", 3)
+}
+
+// validateProfileBait validates the llm_ad_filter.profile_bait block. It is
+// off by default; observe/block modes require the global llm_ad_filter
+// Provider/APIKey/Model to be set.
+func validateProfileBait(cfg LLMAdFilterConfig) error {
+	switch cfg.ProfileBait.Mode {
+	case "off":
+	case "observe", "block":
+		if cfg.Provider == "" {
+			return fmt.Errorf("llm_ad_filter.provider is required when llm_ad_filter.profile_bait.mode is %q", cfg.ProfileBait.Mode)
+		}
+		if cfg.APIKey == "" {
+			return fmt.Errorf("llm_ad_filter.api_key is required when llm_ad_filter.profile_bait.mode is %q", cfg.ProfileBait.Mode)
+		}
+		if cfg.Model == "" {
+			return fmt.Errorf("llm_ad_filter.model is required when llm_ad_filter.profile_bait.mode is %q", cfg.ProfileBait.Mode)
+		}
+	default:
+		return fmt.Errorf("llm_ad_filter.profile_bait.mode must be one of: off, observe, block")
+	}
+
+	if cfg.ProfileBait.CacheTTLSeconds <= 0 {
+		return fmt.Errorf("llm_ad_filter.profile_bait.cache_ttl_seconds must be greater than 0")
+	}
+	if cfg.ProfileBait.LookupTimeoutSeconds <= 0 {
+		return fmt.Errorf("llm_ad_filter.profile_bait.lookup_timeout_seconds must be greater than 0")
+	}
+
+	return nil
 }
 
 func validate(cfg *Config) error {
@@ -156,6 +190,10 @@ func validate(cfg *Config) error {
 		if cfg.LLMAdFilter.BatchWindowSeconds < 0 {
 			return fmt.Errorf("llm_ad_filter.batch_window_seconds must be >= 0")
 		}
+	}
+
+	if err := validateProfileBait(cfg.LLMAdFilter); err != nil {
+		return err
 	}
 
 	return nil

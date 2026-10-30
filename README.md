@@ -27,7 +27,7 @@
 - **消息映射**：完整记录所有消息的映射关系，支持复杂的双向对话场景
 - **智能黑名单**：正确处理 ban/unban 组合，确保黑名单状态准确
 - **广告拦截**：可配置的广告拦截功能，自动拦截包含 @用户名、链接、按钮或通过其他 Bot 发送的消息，以及外部回复消息引用内容中的广告，防止广告骚扰
-- **LLM 广告拦截**（可选二级）：在规则拦截之后接入 LLM（Claude / OpenAI 兼容），识别绕过规则的纯文本广告（VPN、频道买卖、虚拟货币推广等）。按 Guest 时间窗合并多条消息一并判断，捕捉拆分发送的广告。**仅 Superuser 可针对单个 ForwarderBot 开启**，由 Superuser 在 `/manage` 菜单中手动控制；失败时 fail-open（按正常消息转发）。
+- **LLM 广告拦截**（可选二级）：在规则拦截之后接入 LLM（Claude / OpenAI 兼容），识别绕过规则的纯文本广告（VPN、频道买卖、虚拟货币推广等）。按 Guest 时间窗合并多条消息一并判断，捕捉拆分发送的广告。**仅 Superuser 可针对单个 ForwarderBot 开启**，由 Superuser 在 `/manage` 菜单中手动控制；失败时 fail-open（按正常消息转发）。可选 profile-bait 资料检查针对纯问候 Guest 批次（默认 off）。Guest 普通消息与回复均经此审查，Recipient 回复不受影响。
 
 ## 🏗️ 系统架构
 
@@ -208,6 +208,10 @@ ad_filter:
 #   timeout_seconds: 10            # 每次请求超时；默认 10
 #   max_text_chars: 500            # 送 LLM 之前截断长度；默认 500
 #   batch_window_seconds: 5        # 同一 Guest 消息合并窗口；默认 5 秒
+#   profile_bait:                  # 可选：针对纯问候 Guest 批次的资料广告检查
+#     mode: "off"                  # off / observe / block；默认 off
+#     cache_ttl_seconds: 300       # 资料 Bio 查询缓存 TTL；默认 300 秒
+#     lookup_timeout_seconds: 3    # 单次查询超时；默认 3 秒
 ```
 
 ## 📖 使用指南
@@ -385,7 +389,7 @@ ForwarderBot 接收
     ↓
 检查广告内容（如果启用） → 如果包含 @用户名、链接、按钮或通过其他 Bot 发送，或外部回复的引用内容包含广告，拦截并通知用户
     ↓
-LLM 广告拦截（如果该 Bot 由 Superuser 开启） → 加入时间窗 buffer，窗口到期后合并判断；判为广告则丢弃整批并通知，否则在 batcher goroutine 中转发
+LLM 广告拦截（如果该 Bot 由 Superuser 开启） → 加入时间窗 buffer，窗口到期后合并判断（含可选的 profile-bait 资料检查）；判为广告则丢弃整批并通知，否则在 batcher goroutine 中转发
     ↓
 检查限流 → 如果超限，延迟发送
     ↓
@@ -426,6 +430,8 @@ ForwarderBot 接收
     ↓
 检查黑名单 → 如果在黑名单，丢弃
     ↓
+与普通消息走同一套广告审查：规则拦截（如启用）→ LLM 拦截（如该 Bot 由 Superuser 开启，含可选 profile-bait 资料检查）
+    ↓
 查找消息映射（通过 guest_message_id）
     ↓
 找到所有对应的 recipient_chat_id
@@ -442,6 +448,7 @@ ForwarderBot 接收
 - Guest 可以回复任何收到的消息
 - 系统会找到该消息对应的所有 Recipients
 - 如果消息被转发给多个 Recipients，Guest 的回复会发送给所有这些 Recipients
+- Guest 回复不再绕过广告审查（包括 `profile_bait.mode: off` 时）；Recipient 的回复不经过广告审查
 
 ### 广告拦截
 
@@ -498,7 +505,7 @@ Guest 发送消息
 - 包含多项：`"Your message was not forwarded because it contains mention, link, button, via bot."`（根据实际情况组合）
 
 **注意事项：**
-- 广告拦截只对 Guest 发送的消息生效
+- 广告拦截对 Guest 发送的普通消息和 Guest 回复消息都生效；Recipient 的回复不受影响
 - 命令和系统消息不受广告拦截影响
 - 系统消息（如进群/离群）会被系统消息过滤器处理，不会触发广告拦截
 - 支持检测纯文字消息和带说明的媒体消息（图片、视频等）
@@ -530,7 +537,7 @@ Guest 发送消息
 ```
 每条单看都不像广告，只有合起来才能判定。系统按 `(bot_id, guest_user_id)` 维护一个时间窗 buffer（默认 5 秒），同一 Guest 在窗口内发出的所有消息会被合并、拼接、一次性送 LLM 判断。
 
-**代价：** 启用 LLM 拦截的 ForwarderBot，**每条消息会延迟 `batch_window_seconds` 秒后才转发**。这是接入 LLM 必须接受的取舍——窗口越长抓得越准（捕捉更多拆分广告），延迟越大。可以在配置里调整这个值（默认 5 秒）。
+**代价：** 批次内的消息要等待**固定的** `batch_window_seconds` 窗口（由批内第一条消息启动，后续消息不再重置窗口），窗口到期后再加上正文 LLM 判定耗时；若该批次是纯问候批次且 `profile_bait` 生效，还会加上可选的资料检查耗时。**不是每条消息各自等满整个窗口**，也不承诺固定的端到端时延。窗口越长抓得越准（捕捉更多拆分广告），延迟越大。可以在配置里调整这个值（默认 5 秒）。
 
 **工作流程：**
 ```
@@ -544,17 +551,18 @@ ForwarderBot 是否启用 LLM 广告拦截？(Superuser 控制)
 启动/复用 batch_window_seconds 定时器
     ↓
 立即返回，HandleMessage 不阻塞
-    ↓ 定时器到期
+    ↓ 定时器到期（正文层）
 拼接 batch 内所有消息文本（用 ---  分隔）
     ↓
 送 LLM 判断（带提示词：识别 VPN/虚拟货币/博彩等推广）
     ↓
-NORMAL → 按顺序转发 batch 内所有消息
+NORMAL → （可选 profile_bait 阶段：纯问候批次才做资料检查）→ 按顺序转发 batch 内所有消息
 AD     → 丢弃 batch 内所有消息 + 给 Guest 发一条聚合通知
 错误   → fail-open，按 NORMAL 处理（避免误伤）
 ```
+（图为正文层流程；正文判为 NORMAL 且批次为纯问候、`profile_bait.mode` 为 observe/block 时，才附加资料检查阶段。）
 
-**LLM 判定结果会写入 audit log**（`audit_logs` 表的 `llm_ad_blocked` 动作），包含截断后的文本、模型给出的原因、Bot ID、Guest user ID 等，便于 Superuser 复盘和调优 prompt。`/manage` 中切换开关本身也会写 `llm_ad_filter_toggle` audit log。
+**LLM 拦截记录会写入 audit log：** 正文层判为 AD 时逐消息写 `audit_logs` 表的 `llm_ad_blocked` 动作，包含截断后的文本、模型给出的原因、Bot ID、Guest user ID 等；profile-bait 命中时按批次写 `profile_bait_observed` / `profile_bait_blocked`。正文判为 NORMAL 时不会写 `llm_ad_blocked`，但后续资料检查命中 AD 时仍会写对应的资料审计；只有正文和资料检查均未命中 AD，才没有这类拦截/命中审计记录——评估漏判需要在观察期人工抽样已转发的问候消息，不能把审计日志当作全量判定记录。`/manage` 中切换开关本身也会写 `llm_ad_filter_toggle` audit log。
 
 **Proxy 支持：** 两种 provider 都走项目现有的 `proxy` 配置，所以受限网络环境下也能用。
 
@@ -569,10 +577,43 @@ llm_ad_filter:
   timeout_seconds: 10
   max_text_chars: 500
   batch_window_seconds: 5
+  profile_bait:
+    mode: "off" # off / observe / block
+    cache_ttl_seconds: 300
+    lookup_timeout_seconds: 3
 ```
 配置之后还需要由 Superuser 在 ManagerBot 中针对具体的 ForwarderBot 手动启用（`/manage → 选 Bot → Enable LLM Ad Filter`）。
 
-**禁用方式：** 把 `llm_ad_filter` 块整个删掉或留空（特征性的 `provider`/`api_key`/`model` 三个字段都为空），则全局禁用，所有 ForwarderBot 的开关都成为 no-op。
+**禁用方式：** 把 `llm_ad_filter` 块整个删掉或留空（特征性的 `provider`/`api_key`/`model` 三个字段都为空），则全局禁用，所有 ForwarderBot 的开关都成为 no-op。`profile_bait.mode: "off"`（默认）只关掉资料检查这一附加阶段，正文 LLM 拦截不受影响（包括 Guest 回复的正文审计）。
+
+### Profile-bait 资料广告检查（可选，默认 off）
+
+一类常见的骚扰模式：账号把推广内容写在**资料**（昵称 / 用户名 / Bio）里，但从不发广告正文，只发"你好""在吗"这类纯问候钓人回复。正文 LLM 拦截对这种消息无能为力——问候语本身不是广告。
+
+**触发条件（全部满足才会进入资料检查）：**
+- 全局 `llm_ad_filter` 已配置有效凭证（provider/api_key/model），且 `profile_bait.mode` 为 `observe` 或 `block`（`off` 时不构造、不查询资料）
+- 该 Bot 已由 Superuser 开启 LLM 拦截（沿用现有开关）
+- 消息来自**私聊**的真实 Guest 账号（非群、非匿名频道身份、非代表群发送）
+- 批次内**所有**消息都是纯问候：仅匹配封闭白名单（你好 / 您好 / 在吗 / 有人吗 / 有人在吗 / 你好在吗 / 你好有人吗 / 哥 / 哥在吗），归一化仅移除有限的问候标点（`?` `!` `,` `.` `。` `、`）、Unicode 空白、全角 ASCII（U+FF01..U+FF5E 先映射回半角）与零宽字符（U+200B/U+200C/U+200D/U+2060/U+FEFF），之后与白名单**精确匹配**；emoji 与其他字符一律保留，例如"你好…"不是候选。消息带媒体（图片/贴纸/文件等）一律不算
+
+**判定标准：** 判为资料广告需要**同时**满足纯问候批次**和**资料中有显式推广证据（属于上文正文拦截同类的推广类别）；仅链接、仅 @用户名、职业/公司/开发者描述**不足以**判定。判定为 NORMAL 或不确定时不会被资料检查拦截。昵称、用户名来自消息本身（无额外请求），Bio 通过 Bot API `getChat` 按需获取（无 MTProto、无头像 OCR、无关联频道爬取）。有实质内容的正常讨论（提问、观点）**不会**仅因资料推广被拦截——仍走原有正文规则。
+
+**模式：**
+- `off`（默认）：不构造、不查询资料；只关闭资料检查这一附加阶段。Guest 回复仍会进入既有的规则 / 正文 LLM 审计（`off` **不会**恢复旧的回复绕过行为）
+- `observe`：资料判为 AD 时记录 `profile_bait_observed` 审计日志但照常转发；普通问候批次（资料未判 AD）不产生日志
+- `block`：资料判为 AD 时不转发整批问候 + 发一条既有的拦截通知；不自动 ban、不删消息
+
+**判定顺序与失败语义：** 先做正文判定，正文判为 AD 直接拦截（不查资料，不回滚正文判定）；正文判为 NORMAL 且是问候批次才查资料。Bio 查询失败 / 限流 / 配额耗尽会**清除 Bio 证据**，但有效的昵称 / 用户名仍可单独提供显式推广证据完成判定；整个资料检查不可用（模型调用失败、超时、上下文取消、并发预算满）时 fail-open 照常转发并保留正文判定结果。Bio 查询配额（每 Bot 1 次/秒等）与资料检查的并发预算（全局 4 个）是两回事。审计动作 `profile_bait_observed` / `profile_bait_blocked` 按批次记录（区别于正文 `llm_ad_blocked` 按消息记录）。
+
+**频率与配额：** Bio 查询缓存 300 秒（失败缓存 30 秒），单次查询超时 3 秒，每个 Bot 新查询限 1 次/秒并遵守 429 `retry_after` 冷却，全局最多 4 个并发资料检查，缓存上限 4096 条。缓存 TTL 内继续使用旧的 Bio（公开资料随时会改，缓存值可能过期），TTL 过期后重新查询。候选批次最多增加 1 次 LLM 请求、缓存未命中且配额允许时最多 1 次 `getChat`，带来额外时延与成本。消息转发延迟 = 固定的 `batch_window_seconds` 窗口 + 正文判定耗时 +（如触发）资料检查耗时；不是每条消息各自等满整个窗口，也不承诺固定端到端时延。
+
+**隐私：** 判断时需要把必要的昵称 / 用户名 / Bio 发给所配置的外部 LLM（与正文拦截共用同一 provider/model/key）。落库不保存完整 Bio——审计日志只存有界的、脱敏的证据摘录（常见联系方式格式会被遮蔽，但不承诺完美匿名化）、资料哈希、状态、时间与 ID。审计记录 `UserID` 字段存的是系统内部用户 UUID，未注册 Guest 可为空；Guest 的真实 Telegram user ID 始终记录在 Details 的 `guest_user_id`。消息 ID 上限 50 条并带总数截断标记。
+
+**全局生效范围：** `profile_bait.mode` 是进程级全局配置，作用于**所有**开启了 LLM 拦截的 ForwarderBot（沿用现有 per-bot Superuser 开关——开关同时也控制正文 LLM 拦截，没有单独的 per-bot 资料模式或 UI）。`ad_filter.enabled` 规则开关与本文互不影响、相互独立。
+
+**兼容性注意（重要）：** Guest 的**回复**消息现在与普通消息一样进入既有的规则 / 正文 LLM 审计流程（即使 `profile_bait.mode: off` 或 `observe`）；Recipient 的回复不受影响；旧的映射转发目标保留。`profile_bait.mode: off` **不会**恢复旧的"回复绕过审计"行为。编辑后的消息重新判定仍不支持。per-bot 开关在消息进入时检查，不保证取消已排队的工作。
+
+**手动灰度建议：** 默认 off。灰度由**运维修改全局配置** `profile_bait.mode` 完成（进程级开关，作用于所有开启了 LLM 拦截的 ForwarderBot；per-bot 的 LLM 开关仍由 Superuser 控制、同时影响正文与资料两层）。建议先在运维授权的测试实例 / 测试 Bot 上运行 `observe`，期间既看 `profile_bait_observed` 命中，也人工抽样已转发的纯问候消息评估漏判；人工确认后再把生产实例切到 `block`。本文不基于模拟测试给出任何真实准确率承诺。
 
 ## 🧪 测试
 
@@ -662,7 +703,7 @@ go-telegram-forwarder-bot/
 8. **消息映射安全**：通过消息映射准确识别用户，防止误操作
 9. **黑名单逻辑**：正确处理 ban/unban 组合，确保状态准确
 10. **广告拦截**：可配置的广告拦截功能，自动拦截包含 @用户名、链接、按钮或通过其他 Bot 发送的消息，防止广告骚扰
-11. **LLM 广告拦截**：可选的二级语义广告过滤，仅 Superuser 可针对单个 ForwarderBot 开启；判定结果与开关变更均写入审计日志
+11. **LLM 广告拦截**：可选的二级语义广告过滤，仅 Superuser 可针对单个 ForwarderBot 开启；拦截命中（正文逐消息、profile-bait 逐批次）与开关变更写入审计日志
 
 ## 🐛 故障排除
 
@@ -762,7 +803,7 @@ go-telegram-forwarder-bot/
   - 优先检查 `Quote.Entities`，如果没有则使用正则表达式精确匹配
 
 **注意事项：**
-- 广告拦截只对 Guest 发送的普通消息生效
+- 广告拦截对 Guest 发送的普通消息和 Guest 回复消息都生效；Recipient 的回复不受影响
 - 命令（以 `/` 开头）不受广告拦截影响
 - 系统消息会被系统消息过滤器处理，不会触发广告拦截
 - 被拦截的消息会向发送者发送通知，说明拦截原因
@@ -783,14 +824,17 @@ go-telegram-forwarder-bot/
 
 **常见疑问：**
 - **开关在哪？** 只有 Superuser 能在 `/manage` 进入某个 Bot 的详情页看到开关，Manager / Admin 看不到也无法调用。
-- **为什么消息延迟几秒才到？** 启用 LLM 拦截的 Bot 会按 `batch_window_seconds`（默认 5 秒）合并同一 Guest 的消息再统一判断，这是接入 LLM 的固有代价。想降低延迟可调小该值，但抓拆分广告的能力会下降。
+- **为什么消息延迟几秒才到？** 启用 LLM 拦截的 Bot 会按 `batch_window_seconds`（默认 5 秒）合并同一 Guest 的消息再统一判断：批内消息等待固定窗口（由首条消息启动）+ 正文 LLM 判定耗时（+ 触发资料检查时的资料检查耗时），这是接入 LLM 的固有代价；后续消息加入同一批次，不各自再等满一个窗口。想降低延迟可调小该值，但抓拆分广告的能力会下降。
 - **LLM 服务挂了会怎样？** fail-open——超时或报错时消息按正常转发，不会因为 LLM 故障误伤正常用户，只在日志里记 warning。
 - **配了 key 但所有 Bot 都没拦？** 检查是否已由 Superuser 对目标 Bot 打开开关（默认全部关闭）；全局配了 `llm_ad_filter` 不等于自动生效。
 - **想换更便宜的模型？** Anthropic 用 `claude-haiku-4-5-20251001`，或用 `provider: openai` 接自建/第三方 OpenAI 兼容端点（vLLM、ollama 等）。
-- **怎么复盘判定？** 查 `audit_logs` 表，`llm_ad_blocked` 是拦截记录（含原因与截断文本），`llm_ad_filter_toggle` 是开关变更记录。
+- **怎么复盘判定？** 查 `audit_logs` 表：`llm_ad_blocked` 是正文拦截记录（含原因与截断文本，逐消息）；`profile_bait_observed` / `profile_bait_blocked` 是资料命中记录（逐批次）；`llm_ad_filter_toggle` 是开关变更记录。正文 NORMAL 不产生正文拦截审计，但后续资料 AD 仍会产生资料审计；只有正文与资料均未命中 AD，才没有这类拦截/命中审计记录——评估漏判要在观察期人工抽样已转发的问候消息。
+- **有人只发"你好"钓人，资料里全是广告怎么办？** 由运维配置全局 `llm_ad_filter.profile_bait.mode`：`observe` 先在授权测试实例上观察命中（写 `profile_bait_observed` 审计）并人工抽样已转发消息评估漏判，确认后再切 `block` 拦截（写 `profile_bait_blocked`）。默认 `off`。详见「Profile-bait 资料广告检查」一节。
+- **profile_bait 会拦正常用户吗？** 只对私聊纯问候批次生效；判定需要资料中有显式推广证据（仅链接/@用户名/职业描述不够），有实质讨论内容的消息不会仅因资料被拦；资料检查整体不可用时 fail-open。但 Bio 查询失败本身不清空判定——有效昵称仍可能单独构成证据。
+- **Guest 回复也会被 LLM 审查吗？** 会——Guest 回复与普通消息走同一套规则 / LLM 审查（`profile_bait.mode: off` 时也一样）；Recipient 的回复不受影响。
 
 **禁用 LLM 广告拦截：**
-删除或留空 `llm_ad_filter` 块（`provider`/`api_key`/`model` 都为空）即全局禁用；或保留全局配置、仅由 Superuser 关闭单个 Bot 的开关。
+删除或留空 `llm_ad_filter` 块（`provider`/`api_key`/`model` 都为空）即全局禁用；或保留全局配置、仅由 Superuser 关闭单个 Bot 的开关。仅关闭资料检查则设 `profile_bait.mode: "off"`（默认）。
 
 ## 📝 开发指南
 

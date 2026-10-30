@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -51,13 +52,13 @@ type thinkingParam struct {
 }
 
 type openAIRequest struct {
-	Model          string             `json:"model"`
-	MaxTokens      int                `json:"max_tokens"`
-	Temperature    float64            `json:"temperature"`
-	Seed           *int               `json:"seed,omitempty"`
-	Thinking       *thinkingParam     `json:"thinking,omitempty"`
-	ResponseFormat map[string]string  `json:"response_format"`
-	Messages       []openAIMessage    `json:"messages"`
+	Model          string            `json:"model"`
+	MaxTokens      int               `json:"max_tokens"`
+	Temperature    float64           `json:"temperature"`
+	Seed           *int              `json:"seed,omitempty"`
+	Thinking       *thinkingParam    `json:"thinking,omitempty"`
+	ResponseFormat map[string]string `json:"response_format"`
+	Messages       []openAIMessage   `json:"messages"`
 }
 
 type openAIMessage struct {
@@ -76,24 +77,26 @@ type openAIResponse struct {
 	} `json:"error,omitempty"`
 }
 
-func (j *openAIJudge) Judge(ctx context.Context, text string) (Result, error) {
-	text = truncate(text, j.maxChars)
-
+// complete performs one model call over the provider's existing transport:
+// same endpoint, auth, timeout and response-size limit. Empty, truncated or
+// otherwise unusable model output returns an error wrapping
+// errUnusableCompletion; transport/HTTP/API errors propagate as themselves.
+func (j *openAIJudge) complete(ctx context.Context, request completionRequest) (string, error) {
 	seed := 0
 	body, err := json.Marshal(openAIRequest{
 		Model:          j.model,
-		MaxTokens:      256,
+		MaxTokens:      int(request.MaxTokens),
 		Temperature:    0,
 		Seed:           &seed,
 		Thinking:       &thinkingParam{Type: "disabled"},
 		ResponseFormat: map[string]string{"type": "json_object"},
 		Messages: []openAIMessage{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: text},
+			{Role: "system", Content: request.System},
+			{Role: "user", Content: request.User},
 		},
 	})
 	if err != nil {
-		return Result{}, fmt.Errorf("marshal openai request: %w", err)
+		return "", fmt.Errorf("marshal openai request: %w", err)
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, j.timeout)
@@ -101,52 +104,71 @@ func (j *openAIJudge) Judge(ctx context.Context, text string) (Result, error) {
 
 	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, j.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return Result{}, fmt.Errorf("build openai request: %w", err)
+		return "", fmt.Errorf("build openai request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+j.apiKey)
 
 	resp, err := j.httpClient.Do(req)
 	if err != nil {
-		return Result{}, fmt.Errorf("openai request: %w", err)
+		return "", fmt.Errorf("openai request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return Result{}, fmt.Errorf("read openai response: %w", err)
+		return "", fmt.Errorf("read openai response: %w", err)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return Result{}, fmt.Errorf("openai http %d: %s", resp.StatusCode, string(rawBody))
+		return "", fmt.Errorf("openai http %d: %s", resp.StatusCode, string(rawBody))
 	}
 
 	var decoded openAIResponse
 	if err := json.Unmarshal(rawBody, &decoded); err != nil {
-		return Result{}, fmt.Errorf("decode openai response: %w", err)
+		return "", fmt.Errorf("decode openai response: %w", err)
 	}
 	if decoded.Error != nil {
-		return Result{}, fmt.Errorf("openai error: %s (%s)", decoded.Error.Message, decoded.Error.Type)
+		return "", fmt.Errorf("openai error: %s (%s)", decoded.Error.Message, decoded.Error.Type)
 	}
 	if len(decoded.Choices) == 0 {
-		return Result{}, fmt.Errorf("openai response had no choices")
+		return "", fmt.Errorf("openai response had no choices")
 	}
 
 	choice := decoded.Choices[0]
 
-	// Fail-open: truncated response means the verdict is unreliable.
+	// Truncated response means the output is unreliable.
 	if choice.FinishReason == "length" {
-		j.logger.Warn("llm ad judge (openai): response truncated by max_tokens, treating as NORMAL",
-			zap.String("model", j.model))
-		return Result{IsAd: false}, nil
+		return "", fmt.Errorf("openai response truncated by max_tokens: %w", errUnusableCompletion)
 	}
 
 	rawJSON := strings.TrimSpace(choice.Message.Content)
 	if rawJSON == "" {
-		j.logger.Warn("llm ad judge (openai): empty message content, treating as NORMAL",
-			zap.String("model", j.model),
-			zap.String("finish_reason", choice.FinishReason))
-		return Result{IsAd: false}, nil
+		return "", fmt.Errorf("openai empty message content (finish_reason %q): %w", choice.FinishReason, errUnusableCompletion)
+	}
+
+	return rawJSON, nil
+}
+
+// Judge classifies message text. The body path keeps its fail-open semantics:
+// unusable completions (empty/truncated) yield Result{IsAd:false}, while
+// other errors propagate.
+func (j *openAIJudge) Judge(ctx context.Context, text string) (Result, error) {
+	text = truncate(text, j.maxChars)
+
+	rawJSON, err := j.complete(ctx, completionRequest{
+		System:    systemPrompt,
+		User:      text,
+		Schema:    adVerdictSchema,
+		MaxTokens: 256,
+	})
+	if err != nil {
+		if errors.Is(err, errUnusableCompletion) {
+			j.logger.Warn("llm ad judge (openai): unusable completion, treating as NORMAL",
+				zap.String("model", j.model))
+			return Result{IsAd: false}, nil
+		}
+		return Result{}, err
 	}
 
 	// Try structured JSON first (DeepSeek json_object and OpenAI json_schema both
@@ -166,4 +188,11 @@ func (j *openAIJudge) Judge(ctx context.Context, text string) (Result, error) {
 		return Result{IsAd: true, Reason: vr.Reason, Raw: rawJSON}, nil
 	}
 	return Result{IsAd: false, Raw: rawJSON}, nil
+}
+
+// JudgeProfile classifies a sender profile for profile-bait spam. Unlike the
+// body path there is no truncation of the marshaled JSON input and no
+// free-text fallback: the verdict must parse strictly against the input sent.
+func (j *openAIJudge) JudgeProfile(ctx context.Context, input ProfileInput) (ProfileVerdict, error) {
+	return runProfileJudge(ctx, input, j.complete)
 }

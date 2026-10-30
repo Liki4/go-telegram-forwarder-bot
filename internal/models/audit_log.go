@@ -20,6 +20,8 @@ const (
 	AuditLogActionDelRecipient        AuditLogAction = "del_recipient"
 	AuditLogActionLLMAdFilterToggle   AuditLogAction = "llm_ad_filter_toggle"
 	AuditLogActionLLMAdBlocked        AuditLogAction = "llm_ad_blocked"
+	AuditLogActionProfileBaitObserved AuditLogAction = "profile_bait_observed"
+	AuditLogActionProfileBaitBlocked  AuditLogAction = "profile_bait_blocked"
 )
 
 type AuditLog struct {

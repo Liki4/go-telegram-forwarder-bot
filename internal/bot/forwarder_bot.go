@@ -177,6 +177,13 @@ func (h *forwarderUpdateHandler) HandleUpdate(b *gotgbot.Bot, ctx *ext.Context) 
 	// Handle messages
 	if update.Message != nil {
 		message := update.Message
+
+		// Messages without a sender (e.g. channel posts) cannot be
+		// attributed; drop them before touching From.Id or the service.
+		if message.From == nil {
+			return nil
+		}
+
 		text := message.Text
 		userID := message.From.Id
 		chatID := message.Chat.Id

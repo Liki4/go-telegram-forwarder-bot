@@ -3,6 +3,7 @@ package adfilter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -71,43 +72,41 @@ func newAnthropicJudge(cfg *config.LLMAdFilterConfig, httpClient *http.Client, l
 	}, nil
 }
 
-func (j *anthropicJudge) Judge(ctx context.Context, text string) (Result, error) {
-	text = truncate(text, j.maxChars)
-
+// complete performs one model call over the provider's existing SDK transport
+// (Beta.Messages.New, same client config and timeout). Empty, truncated,
+// refused or text-less output returns an error wrapping
+// errUnusableCompletion; SDK/HTTP/API errors propagate as themselves.
+func (j *anthropicJudge) complete(ctx context.Context, request completionRequest) (string, error) {
 	callCtx, cancel := context.WithTimeout(ctx, j.timeout)
 	defer cancel()
 
 	resp, err := j.client.Beta.Messages.New(callCtx, anthropic.BetaMessageNewParams{
 		Model:       anthropic.Model(j.model),
-		MaxTokens:   1024,
+		MaxTokens:   request.MaxTokens,
 		Temperature: anthropic.Float(0),
 		Thinking: anthropic.BetaThinkingConfigParamUnion{
 			OfDisabled: &anthropic.BetaThinkingConfigDisabledParam{},
 		},
-		OutputFormat: anthropic.BetaJSONSchemaOutputFormat(adVerdictSchema),
+		OutputFormat: anthropic.BetaJSONSchemaOutputFormat(request.Schema),
 		System: []anthropic.BetaTextBlockParam{{
-			Text: systemPrompt,
+			Text: request.System,
 		}},
 		Messages: []anthropic.BetaMessageParam{
-			anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(text)),
+			anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(request.User)),
 		},
 	})
 	if err != nil {
-		return Result{}, fmt.Errorf("anthropic messages.new: %w", err)
+		return "", fmt.Errorf("anthropic messages.new: %w", err)
 	}
 
-	// Fail-open: truncated response means the verdict is unreliable.
+	// Truncated response means the output is unreliable.
 	if resp.StopReason == anthropic.BetaStopReasonMaxTokens {
-		j.logger.Warn("llm ad judge: response truncated by max_tokens, treating as NORMAL",
-			zap.String("model", j.model))
-		return Result{IsAd: false}, nil
+		return "", fmt.Errorf("anthropic response truncated by max_tokens: %w", errUnusableCompletion)
 	}
 
-	// Fail-open: model refused the request.
+	// Model refused the request.
 	if resp.StopReason == anthropic.BetaStopReasonRefusal {
-		j.logger.Warn("llm ad judge: model refused, treating as NORMAL",
-			zap.String("model", j.model))
-		return Result{IsAd: false}, nil
+		return "", fmt.Errorf("anthropic model refused: %w", errUnusableCompletion)
 	}
 
 	// Extract the JSON text block.
@@ -119,10 +118,31 @@ func (j *anthropicJudge) Judge(ctx context.Context, text string) (Result, error)
 		}
 	}
 	if rawJSON == "" {
-		j.logger.Warn("llm ad judge: no text block in response, treating as NORMAL",
-			zap.String("model", j.model),
-			zap.String("stop_reason", string(resp.StopReason)))
-		return Result{IsAd: false}, nil
+		return "", fmt.Errorf("anthropic no text block in response (stop_reason %q): %w", resp.StopReason, errUnusableCompletion)
+	}
+
+	return rawJSON, nil
+}
+
+// Judge classifies message text. The body path keeps its fail-open semantics:
+// unusable completions (truncated/refused/no text) yield Result{IsAd:false},
+// while other errors propagate.
+func (j *anthropicJudge) Judge(ctx context.Context, text string) (Result, error) {
+	text = truncate(text, j.maxChars)
+
+	rawJSON, err := j.complete(ctx, completionRequest{
+		System:    systemPrompt,
+		User:      text,
+		Schema:    adVerdictSchema,
+		MaxTokens: 1024,
+	})
+	if err != nil {
+		if errors.Is(err, errUnusableCompletion) {
+			j.logger.Warn("llm ad judge: unusable completion, treating as NORMAL",
+				zap.String("model", j.model))
+			return Result{IsAd: false}, nil
+		}
+		return Result{}, err
 	}
 
 	// Try structured JSON first.
@@ -143,4 +163,11 @@ func (j *anthropicJudge) Judge(ctx context.Context, text string) (Result, error)
 		return Result{IsAd: true, Reason: vr.Reason, Raw: rawJSON}, nil
 	}
 	return Result{IsAd: false, Raw: rawJSON}, nil
+}
+
+// JudgeProfile classifies a sender profile for profile-bait spam. Unlike the
+// body path there is no truncation of the marshaled JSON input and no
+// free-text fallback: the verdict must parse strictly against the input sent.
+func (j *anthropicJudge) JudgeProfile(ctx context.Context, input ProfileInput) (ProfileVerdict, error) {
+	return runProfileJudge(ctx, input, j.complete)
 }
