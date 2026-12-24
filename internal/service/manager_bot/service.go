@@ -25,17 +25,18 @@ type BotManagerInterface interface {
 }
 
 type Service struct {
-	db            *gorm.DB
-	botRepo       repository.BotRepository
-	userRepo      repository.UserRepository
-	auditLogRepo  repository.AuditLogRepository
-	recipientRepo repository.RecipientRepository
-	statsService  *statistics.Service
-	config        *config.Config
-	logger        *zap.Logger
-	encryptionKey []byte
-	botManager    BotManagerInterface
-	commandsCache sync.Map // Cache to track users whose commands have been updated
+	db               *gorm.DB
+	botRepo          repository.BotRepository
+	userRepo         repository.UserRepository
+	auditLogRepo     repository.AuditLogRepository
+	recipientRepo    repository.RecipientRepository
+	statsService     *statistics.Service
+	config           *config.Config
+	logger           *zap.Logger
+	encryptionKey    []byte
+	botManager       BotManagerInterface
+	protectionStatus func(uuid.UUID) string
+	commandsCache    sync.Map // Cache to track users whose commands have been updated
 }
 
 func NewService(
@@ -369,6 +370,10 @@ func (s *Service) HandleCallback(ctx context.Context, b *gotgbot.Bot, update *ex
 			zap.Strings("sub_parts", parts[1:]))
 		err = s.handleDeleteBotCallback(ctx, b, update, parts[1:])
 	case "llm_filter":
+		if s.config.AntiSpam.Mode != "" {
+			_, err = b.AnswerCallbackQuery(update.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: "Open Anti-Spam to manage AI authorization."})
+			return err
+		}
 		// Superuser-only: per-bot LLM ad filter toggle
 		if !s.IsSuperuser(userID) {
 			s.logger.Debug("Access denied for llm_filter callback",

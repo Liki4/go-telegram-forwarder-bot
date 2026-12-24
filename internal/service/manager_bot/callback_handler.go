@@ -111,6 +111,12 @@ func (s *Service) handleBotCallback(ctx context.Context, b *gotgbot.Bot, update 
 	switch action {
 	case "view":
 		return s.handleViewBot(ctx, b, update, botID)
+	case "spam":
+		if s.config.AntiSpam.Mode == "" || len(parts) != 3 {
+			_, err := b.AnswerCallbackQuery(update.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: "Anti-Spam v2 is not available."})
+			return err
+		}
+		return s.handleProtection(ctx, b, update, botID, parts[2], isSuperuser)
 	case "delete":
 		return s.handleConfirmDeleteBot(ctx, b, update, botID)
 	default:
@@ -651,7 +657,13 @@ func (s *Service) handleViewBot(ctx context.Context, b *gotgbot.Bot, update *ext
 		bot.CreatedAt.Format("2006-01-02 15:04:05"),
 	)
 
-	if isSuperuser {
+	if s.config.AntiSpam.Mode != "" {
+		level := bot.AntiSpamMode
+		if level == "" {
+			level = s.config.AntiSpam.Mode
+		}
+		message += fmt.Sprintf("\nAnti-Spam: *%s*", utils.EscapeMarkdown(level))
+	} else if isSuperuser {
 		state := "OFF"
 		if bot.LLMAdFilterEnabled {
 			state = "ON"
@@ -673,7 +685,9 @@ func (s *Service) handleViewBot(ctx context.Context, b *gotgbot.Bot, update *ext
 
 	// Only show Delete Bot button if user is the manager or superuser
 	buttons := [][]gotgbot.InlineKeyboardButton{}
-	if isSuperuser {
+	if s.config.AntiSpam.Mode != "" {
+		buttons = append(buttons, []gotgbot.InlineKeyboardButton{{Text: "🛡 Anti-Spam", CallbackData: "bot:spam:" + botID.String() + ":view"}})
+	} else if isSuperuser {
 		// Superuser-only: toggle the per-bot LLM ad filter
 		var label string
 		if bot.LLMAdFilterEnabled {
@@ -964,4 +978,3 @@ func (s *Service) handleLLMFilterCallback(ctx context.Context, b *gotgbot.Bot, u
 	// Re-render the View Bot page so the toggle label flips in place.
 	return s.handleViewBot(ctx, b, update, botID)
 }
-
