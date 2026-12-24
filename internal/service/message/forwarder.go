@@ -119,6 +119,20 @@ func (f *Forwarder) ForwardToRecipients(
 		return &ForwardResult{SuccessCount: 0, FailureCount: 0}, nil
 	}
 
+	delivered, err := f.deliveredTargets(ctx, botID, guestChatID, messageID)
+	if err != nil {
+		return nil, err
+	}
+	result := &ForwardResult{Errors: make([]error, 0)}
+	for _, rec := range recipients {
+		if delivered[rec.ChatID] {
+			result.SuccessCount++
+		}
+	}
+	if result.SuccessCount == len(recipients) {
+		return result, nil
+	}
+
 	f.logger.Debug("Getting or creating guest record",
 		zap.String("bot_id", botID.String()),
 		zap.Int64("guest_chat_id", guestChatID))
@@ -182,11 +196,10 @@ func (f *Forwarder) ForwardToRecipients(
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	result := &ForwardResult{
-		Errors: make([]error, 0),
-	}
-
 	for i, recipient := range recipients {
+		if delivered[recipient.ChatID] {
+			continue
+		}
 		wg.Add(1)
 		go func(rec *models.Recipient, index int) {
 			defer wg.Done()
@@ -225,7 +238,7 @@ func (f *Forwarder) ForwardToRecipients(
 					zap.Int64("message_id", messageID),
 					zap.Int64("guest_chat_id", guestChatID),
 					zap.Int64("recipient_chat_id", rec.ChatID))
-				return f.forwardMessage(ctx, bot, botID, guestChatID, message.MessageId, rec.ChatID, rec)
+				return f.forwardMessage(ctx, bot, botID, guestChatID, messageID, rec.ChatID)
 			})
 
 			mu.Lock()
@@ -239,11 +252,10 @@ func (f *Forwarder) ForwardToRecipients(
 					zap.Int("max_attempts", f.config.Retry.MaxAttempts),
 					zap.Error(err))
 
-				// Send failure notification to recipient
-				f.logger.Debug("Sending failure notification to recipient",
-					zap.String("bot_id", botID.String()),
-					zap.Int64("recipient_chat_id", rec.ChatID))
-				f.sendFailureNotification(ctx, bot, rec.ChatID, err, f.config.Retry.MaxAttempts)
+				// Do not turn failed protected deliveries into recipient notifications.
+				if ctx.Value(protectionKey{}) == nil && ctx.Value(deduplicationKey{}) != true {
+					f.sendFailureNotification(ctx, bot, rec.ChatID, err, f.config.Retry.MaxAttempts)
+				}
 
 				// Check if it's a 401 error (Bot Token invalid)
 				errStr := err.Error()
@@ -336,61 +348,45 @@ func (f *Forwarder) ForwardToRecipients(
 }
 
 func (f *Forwarder) forwardMessage(
-	_ context.Context,
+	ctx context.Context,
 	bot *gotgbot.Bot,
 	botID uuid.UUID,
 	guestChatID int64,
 	guestMessageID int64,
 	recipientChatID int64,
-	_ *models.Recipient,
 ) error {
-	f.logger.Debug("Calling Telegram API to forward message",
-		zap.String("bot_id", botID.String()),
-		zap.Int64("guest_chat_id", guestChatID),
-		zap.Int64("guest_message_id", guestMessageID),
-		zap.Int64("recipient_chat_id", recipientChatID))
-	forwardedMsg, err := bot.ForwardMessage(recipientChatID, guestChatID, guestMessageID, nil)
+	moderated := ctx.Value(protectionKey{}) != nil || ctx.Value(deduplicationKey{}) == true
+	sentID, err := sendInbound(ctx, bot, guestChatID, guestMessageID, recipientChatID)
 	if err != nil {
-		f.logger.Debug("Telegram API forward message failed",
-			zap.String("bot_id", botID.String()),
-			zap.Int64("guest_message_id", guestMessageID),
-			zap.Int64("recipient_chat_id", recipientChatID),
-			zap.Error(err))
+		if moderated {
+			return safeDeliveryError{err}
+		}
 		return fmt.Errorf("failed to forward message: %w", err)
 	}
-
-	f.logger.Debug("Message forwarded successfully via Telegram API",
-		zap.String("bot_id", botID.String()),
-		zap.Int64("guest_message_id", guestMessageID),
-		zap.Int64("recipient_chat_id", recipientChatID),
-		zap.Int64("forwarded_message_id", forwardedMsg.MessageId))
+	if sentID <= 0 && moderated {
+		return fmt.Errorf("Telegram returned no usable recipient message ID")
+	}
 
 	mapping := &models.MessageMapping{
 		BotID:              botID,
 		GuestChatID:        guestChatID,
 		GuestMessageID:     guestMessageID,
 		RecipientChatID:    recipientChatID,
-		RecipientMessageID: forwardedMsg.MessageId,
+		RecipientMessageID: sentID,
 		Direction:          models.MessageDirectionInbound,
 	}
-
-	f.logger.Debug("Creating message mapping record",
-		zap.String("bot_id", botID.String()),
-		zap.Int64("guest_message_id", guestMessageID),
-		zap.Int64("recipient_message_id", forwardedMsg.MessageId))
 	if err := f.messageMappingRepo.Create(mapping); err != nil {
 		f.logger.Warn("Failed to create message mapping",
 			zap.String("bot_id", botID.String()),
 			zap.Int64("guest_message_id", guestMessageID),
-			zap.Int64("recipient_message_id", forwardedMsg.MessageId),
+			zap.Int64("recipient_message_id", sentID),
 			zap.Error(err))
-	} else {
-		f.logger.Debug("Message mapping created successfully",
-			zap.String("bot_id", botID.String()),
-			zap.Int64("guest_message_id", guestMessageID),
-			zap.Int64("recipient_message_id", forwardedMsg.MessageId))
+		if moderated {
+			// The API call succeeded. Don't retry an already sent message
+			// just because the database returned a transient error.
+			return ErrUnmappedDelivery
+		}
 	}
-
 	return nil
 }
 
@@ -496,49 +492,18 @@ func (f *Forwarder) ForwardGuestReplyToRecipient(
 	guestReplyToMessageID int64,
 	recipientChatID int64,
 ) error {
+	delivered, err := f.deliveredTargets(ctx, botID, guestChatID, guestReplyMessageID)
+	if err != nil {
+		return err
+	}
+	if delivered[recipientChatID] {
+		return nil
+	}
 	if !f.rateLimiter.AllowTelegramAPI(ctx) {
 		return fmt.Errorf("rate limit exceeded")
 	}
 
 	return f.retryHandler.Retry(ctx, func() error {
-		forwardedMsg, err := bot.ForwardMessage(
-			recipientChatID,
-			guestChatID,
-			guestReplyMessageID,
-			nil)
-		if err != nil {
-			return fmt.Errorf("failed to forward guest reply: %w", err)
-		}
-
-		// Record the mapping: guest's reply message forwarded to recipient
-		// Direction is Inbound because message flows from guest to recipient
-		replyMapping := &models.MessageMapping{
-			BotID:              botID,
-			GuestChatID:        guestChatID,
-			GuestMessageID:     guestReplyMessageID, // Guest's reply message ID
-			RecipientChatID:    recipientChatID,
-			RecipientMessageID: forwardedMsg.MessageId, // Bot's message ID sent to recipient
-			Direction:          models.MessageDirectionInbound,
-		}
-
-		f.logger.Debug("Creating reply mapping for guest reply to recipient",
-			zap.String("bot_id", botID.String()),
-			zap.Int64("guest_chat_id", guestChatID),
-			zap.Int64("guest_message_id", guestReplyMessageID),
-			zap.Int64("recipient_chat_id", recipientChatID),
-			zap.Int64("recipient_message_id", forwardedMsg.MessageId))
-
-		if err := f.messageMappingRepo.Create(replyMapping); err != nil {
-			f.logger.Warn("Failed to create reply mapping",
-				zap.String("bot_id", botID.String()),
-				zap.Error(err))
-		} else {
-			f.logger.Debug("Reply mapping created successfully",
-				zap.String("bot_id", botID.String()),
-				zap.Int64("guest_message_id", guestReplyMessageID),
-				zap.Int64("recipient_message_id", forwardedMsg.MessageId))
-		}
-
-		return nil
+		return f.forwardMessage(ctx, bot, botID, guestChatID, guestReplyMessageID, recipientChatID)
 	})
 }
