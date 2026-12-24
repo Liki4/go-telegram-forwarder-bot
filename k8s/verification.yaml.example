@@ -1,0 +1,40 @@
+# Optional, after installing a v2 build. Keep one bot replica (Recreate).
+# Provision turnstile-keys with keys site_key and secret_key outside Git.
+# Set the hostname, ingress class and TLS secret for your cluster. Do not
+# log query strings or request bodies on the verification endpoints.
+apiVersion: v1
+kind: Service
+metadata:
+  name: verification
+  namespace: telegram-forwarder-bot
+spec:
+  selector:
+    app: telegram-forwarder-bot
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: verification
+  namespace: telegram-forwarder-bot
+  annotations:
+    nginx.ingress.kubernetes.io/enable-access-log: "false"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [verify.example.com]
+      secretName: verification-tls
+  rules:
+    - host: verify.example.com
+      http:
+        paths:
+          - path: /verify
+            pathType: Prefix
+            backend:
+              service:
+                name: verification
+                port:
+                  name: http

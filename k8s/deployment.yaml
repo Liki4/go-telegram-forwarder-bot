@@ -93,6 +93,15 @@ stringData:
       url: ""
       username: ""
       password: ""
+    # Optional: use an image built from v2 sources, create the turnstile-keys
+    # Secret and configure the TLS ingress in verification.yaml.example first.
+    # anti_spam:
+    #   mode: strict
+    #   turnstile:
+    #     public_url: https://verify.example.com
+    #     site_key: ${TURNSTILE_SITE_KEY}
+    #     secret_key: ${TURNSTILE_SECRET_KEY}
+
     ad_filter:
       enabled: false
 
@@ -316,11 +325,18 @@ spec:
     spec:
       containers:
       - name: bot
-        image: registry.cn-hongkong.aliyuncs.com/liki4/go_telegram_forwarder_bot:v0.0.8
+        image: registry.cn-hongkong.aliyuncs.com/liki4/go_telegram_forwarder_bot:v0.1.0
         imagePullPolicy: Always
         env:
         - name: CONFIG_PATH
           value: /bin/configs/config.yaml
+        # Uncomment only for Turnstile. See verification.yaml.example.
+        # - name: TURNSTILE_SITE_KEY
+        #   valueFrom:
+        #     secretKeyRef: {name: turnstile-keys, key: site_key}
+        # - name: TURNSTILE_SECRET_KEY
+        #   valueFrom:
+        #     secretKeyRef: {name: turnstile-keys, key: secret_key}
         volumeMounts:
         - name: config
           mountPath: /bin/configs
