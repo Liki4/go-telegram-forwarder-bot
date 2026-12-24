@@ -93,7 +93,15 @@ stringData:
       url: ""
       username: ""
       password: ""
-    # Optional: use an image built from v2 sources, create the turnstile-keys
+    # Worker option (requires a newer build than v0.1.0): deploy the Worker
+    # first and inject VERIFICATION_SECRET below. No Service/Ingress needed.
+    # anti_spam:
+    #   mode: strict
+    #   verification:
+    #     url: https://verify.example.com
+    #     secret: ${VERIFICATION_SECRET}
+    #
+    # OR built-in verification: use an image built from v2 sources, create the turnstile-keys
     # Secret and configure the TLS ingress in verification.yaml.example first.
     # anti_spam:
     #   mode: strict
@@ -325,12 +333,16 @@ spec:
     spec:
       containers:
       - name: bot
-        image: registry.cn-hongkong.aliyuncs.com/liki4/go_telegram_forwarder_bot:v0.1.0
+        image: registry.cn-hongkong.aliyuncs.com/liki4/go_telegram_forwarder_bot:v0.1.1
         imagePullPolicy: Always
         env:
         - name: CONFIG_PATH
           value: /bin/configs/config.yaml
-        # Uncomment only for Turnstile. See verification.yaml.example.
+        # Worker mode (same random signing secret in Kubernetes and Workers):
+        # - name: VERIFICATION_SECRET
+        #   valueFrom:
+        #     secretKeyRef: {name: verification-worker, key: shared_secret}
+        # Built-in mode only. See verification.yaml.example.
         # - name: TURNSTILE_SITE_KEY
         #   valueFrom:
         #     secretKeyRef: {name: turnstile-keys, key: site_key}
