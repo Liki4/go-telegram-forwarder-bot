@@ -14,6 +14,8 @@ type ForwarderBot struct {
 	ManagerID          uuid.UUID `gorm:"type:char(36);not null;index"`
 	Manager            User      `gorm:"foreignKey:ManagerID"`
 	LLMAdFilterEnabled bool      `gorm:"not null;default:false"`
+	AntiSpamMode       string    `gorm:"size:16;not null;default:''"` // Empty inherits the deployment preset.
+	AntiSpamOptions    string    `gorm:"size:1024;not null;default:''"`
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 	DeletedAt          gorm.DeletedAt `gorm:"index"`

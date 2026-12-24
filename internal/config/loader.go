@@ -29,6 +29,9 @@ func Load() (*Config, error) {
 	if err := viper.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("error unmarshaling config: %w", err)
 	}
+	if err := loadAntiSpam(&cfg); err != nil {
+		return nil, fmt.Errorf("anti_spam: %w", err)
+	}
 
 	// Validate config
 	if err := validate(&cfg); err != nil {
@@ -69,6 +72,7 @@ func setDefaults() {
 	viper.SetDefault("proxy.password", "")
 
 	viper.SetDefault("ad_filter.enabled", false)
+	viper.SetDefault("anti_spam.turnstile.listen_addr", ":8080")
 
 	viper.SetDefault("llm_ad_filter.provider", "")
 	viper.SetDefault("llm_ad_filter.api_key", "")
@@ -196,7 +200,7 @@ func validate(cfg *Config) error {
 		return err
 	}
 
-	return nil
+	return validateAntiSpam(cfg)
 }
 
 func LoadFromFile(filePath string) (*Config, error) {
@@ -217,6 +221,9 @@ func LoadFromFile(filePath string) (*Config, error) {
 	var cfg Config
 	if err := viper.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("error unmarshaling config: %w", err)
+	}
+	if err := loadAntiSpam(&cfg); err != nil {
+		return nil, fmt.Errorf("anti_spam: %w", err)
 	}
 
 	if err := validate(&cfg); err != nil {

@@ -11,6 +11,7 @@ type Config struct {
 	EncryptionKey string            `mapstructure:"encryption_key"` // Base64 encoded 32-byte key
 	Proxy         ProxyConfig       `mapstructure:"proxy"`
 	AdFilter      AdFilterConfig    `mapstructure:"ad_filter"`
+	AntiSpam      AntiSpamConfig    `mapstructure:"anti_spam"`
 	LLMAdFilter   LLMAdFilterConfig `mapstructure:"llm_ad_filter"`
 }
 
