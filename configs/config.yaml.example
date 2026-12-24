@@ -50,6 +50,30 @@ proxy:
   # Optional: proxy authentication password
   password: ""
 
+# Optional Anti-Spam v2. Omit the entire block for legacy behavior.
+# basic: local only. balanced: risk-based verification if configured.
+# strict: first-contact verification required. Expose /verify and /verify/app.js
+# via HTTPS, preserve the query string, and disable access logs for this path.
+# anti_spam:
+#   mode: strict
+#   turnstile:
+#     public_url: https://verify.example.com
+#     site_key: ${TURNSTILE_SITE_KEY}
+#     secret_key: ${TURNSTILE_SECRET_KEY}
+#     # listen_addr: ":8080"
+#   # Optional; use either this llm block OR the legacy llm_ad_filter below.
+#   # Each bot still needs Superuser authorization in /manage → Anti-Spam.
+#   llm:
+#     provider: openai
+#     base_url: https://api.openai.com/v1
+#     model: gpt-4o-mini
+#     api_key: ${LLM_API_KEY}
+#   # Optional System One endpoint. Start with shadow evaluation only.
+#   decision:
+#     base_url: http://localhost:8000
+#     model: your-decision-model
+#     shadow: true
+
 # Ad filter configuration
 # Block messages containing mentions (@username) or URLs (http/https links)
 ad_filter:
