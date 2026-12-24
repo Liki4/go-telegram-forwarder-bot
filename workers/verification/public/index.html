@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Message verification</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+<script defer src="/app.js"></script>
+</head>
+<body>
+<main>
+  <svg viewBox="0 0 164 100" fill="none" aria-hidden="true">
+    <circle cx="86" cy="50" r="46" fill="var(--tint)"/>
+    <g id="plane">
+      <path d="M4 81C37 83 52 66 41 59S23 84 68 84Q84 84 95 71" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="4 6"/>
+      <path d="M44 41L136 13L103 88L82 60Z" fill="currentColor"/>
+      <path d="M82 60L125 22L74 56Z" fill="var(--paper)"/>
+      <path d="M74 56L74 78L82 60Z" fill="var(--mute)"/>
+    </g>
+  </svg>
+  <h1 id="title">Message verification</h1>
+  <p id="subtitle">Your result will be sent back to the bot.</p>
+  <div id="widget"></div>
+  <p id="status" role="status">Loading verification…</p>
+  <button id="retry" hidden>Try again</button>
+  <noscript>Open this page from the bot in Telegram with JavaScript enabled.</noscript>
+</main>
+</body>
+</html>

@@ -1,0 +1,13 @@
+:root {color-scheme:light dark; --paper:#f8fbff; --ink:#102b47; --mute:#526e85; --blue:#0368cd; --tint:#d4ebff}
+  @media(prefers-color-scheme:dark){:root{--paper:#122438;--ink:#f8fbff;--mute:#b8cbde;--blue:#9ad4ff;--tint:#26445f}}
+  * {box-sizing:border-box}
+  body {margin:0; background:var(--tg-theme-bg-color,var(--paper)); color:var(--tg-theme-text-color,var(--ink)); font:1rem/1.55 system-ui,sans-serif}
+  main {display:grid; justify-items:center; align-content:center; gap:12px; margin:auto; width:min(414px,100%); padding:24px clamp(8px,5vw,22px); min-height:100vh; min-height:var(--tg-viewport-stable-height,100svh); text-align:center}
+  svg {color:var(--blue); width:164px; max-height:20vh}
+  h1 {font:700 clamp(1.55rem,7vw,2rem)/1.2 ui-rounded,"Avenir Next",system-ui,sans-serif; letter-spacing:-.025em; margin:0}
+  p {margin:0; max-width:33ch; text-wrap:balance}
+  #status {font-size:.93rem; color:var(--mute)}
+  #widget {width:100%; min-width:200px; display:flex; justify-content:center}
+  button {padding:12px 25px; border:0; border-radius:13px; background:var(--blue); color:var(--paper); font:inherit; font-weight:650; cursor:pointer}
+  button:focus-visible {outline:3px solid var(--blue); outline-offset:4px}
+  @media(max-height:420px){svg{display:none}}
