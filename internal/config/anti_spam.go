@@ -194,6 +194,9 @@ func ParseProtectionOptions(raw string) (ProtectionOptions, error) {
 	return o, nil
 }
 
+// VerifyOnly enforces first-contact verification but no content or source policy.
+const VerifyOnly = "verify_only"
+
 type Protection struct {
 	Mode, Verification, Privacy string
 	AI, Profile                 bool
@@ -216,6 +219,13 @@ func ResolveProtection(cfg *Config, modeOverride, options string, aiAuthorized b
 	switch p.Mode {
 	case "", "off":
 		return p, nil
+	case VerifyOnly:
+		if !hasTurnstile {
+			return p, errors.New("Verify Only requires Turnstile. Configure a Worker or built-in verification first.")
+		}
+		// Preserve stored overrides for a later mode change, but do not apply them.
+		p.Verification = "required"
+		return p, nil
 	case "basic":
 	case "balanced":
 		if hasTurnstile {
@@ -227,7 +237,7 @@ func ResolveProtection(cfg *Config, modeOverride, options string, aiAuthorized b
 		}
 		p.Verification = "required"
 	default:
-		return p, errors.New("anti_spam.mode must be off, basic, balanced or strict")
+		return p, errors.New("anti_spam.mode must be off, basic, balanced, strict or verify_only")
 	}
 	p.Restrictions = o.Restrictions
 	if o.Privacy != "" {

@@ -32,7 +32,8 @@ func (e *Engine) Status(id uuid.UUID) string {
 	for _, s := range stats {
 		n[s.Action] = s.Total
 	}
-	text := fmt.Sprintf("Waiting: %d · Quarantined: %d\n24h verified: %d · Approved: %d · Restricted: %d · Quarantined messages: %d", waiting, held, n["verified"], n["approved"], n["restricted"], n["quarantined"])
+	text := fmt.Sprintf("Waiting: %d · Quarantined: %d\n24h · Challenges: %d · verified: %d\nApproved: %d · Restricted: %d · Quarantined messages: %d",
+		waiting, held, n["challenge"], n["verified"], n["approved"], n["restricted"], n["quarantined"])
 	for _, name := range []string{"llm", "decision"} {
 		if n[name] == 0 {
 			continue

@@ -15,13 +15,22 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
 
-func restricted(p config.Protection, it item, f antispam.Feature) bool {
+func (e *Engine) restricted(p config.Protection, it item, f antispam.Feature) bool {
+	// Re-evaluate at dispatch: the bot may have switched back from Verify Only
+	// while waiting for verification. Rule also covers pre-upgrade mailboxes.
+	if it.Rule != "" {
+		return true
+	}
+	if it.Unscreened && e.cfg.AdFilter.Enabled {
+		if deny, _ := antispam.LegacyRule(&it.Message); deny {
+			return true
+		}
+	}
 	if p.Mode == "off" {
-		return it.Rule != ""
+		return false
 	}
 	r := p.Restrictions
-	return it.Rule != "" ||
-		r["links"] && f.Has("link") ||
+	return r["links"] && f.Has("link") ||
 		r["mentions"] && f.Has("mention") ||
 		r["forwards"] && f.Has("forward") ||
 		r["contacts"] && f.Kind == "contact" ||
@@ -84,7 +93,7 @@ func (e *Engine) review(ctx context.Context, p config.Protection, s models.Moder
 	var fingerprints []string
 	for _, it := range box.Pending {
 		f := antispam.Extract(&it.Message)
-		deny := restricted(p, it, f)
+		deny := e.restricted(p, it, f)
 		if deny {
 			f.Signals = append(f.Signals, "delivery_restricted")
 		}

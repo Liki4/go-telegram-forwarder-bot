@@ -68,7 +68,7 @@ func (e *Engine) Start(ctx context.Context, id uuid.UUID, m *gotgbot.Message) er
 
 // Receive is shared by ordinary messages and mapped guest replies. A restricted
 // item is ineligible for delivery, not invisible to the rest of its batch.
-func (e *Engine) Receive(ctx context.Context, id uuid.UUID, m *gotgbot.Message, targets []int64, rule string, edit bool) error {
+func (e *Engine) Receive(ctx context.Context, id uuid.UUID, m *gotgbot.Message, targets []int64, edit bool) error {
 	if m == nil || m.From == nil || m.From.Id <= 0 || m.MessageId <= 0 {
 		return nil
 	}
@@ -87,17 +87,18 @@ func (e *Engine) Receive(ctx context.Context, id uuid.UUID, m *gotgbot.Message, 
 	if p.Verification != "off" && (m.Chat.Type != "private" || m.Chat.Id != uid || m.SenderChat != nil) {
 		return nil
 	}
+	var rule string
+	if p.Mode != config.VerifyOnly && e.cfg.AdFilter.Enabled {
+		_, rule = antispam.LegacyRule(m)
+	}
 	// Don't let a user's non-private traffic share a private verification grant.
 	if m.Chat.Id != uid || m.Chat.Type != "private" || m.SenderChat != nil {
-		if edit {
-			return nil
-		}
-		if p.Mode == "off" && rule == "" {
+		if !edit && p.Mode == "off" && rule == "" {
 			return e.deliver(ctx, id, item{Message: *m, Targets: targets, ReplyID: replyID(m)}, false)
 		}
 		return nil
 	}
-	in := item{Message: *m, Rule: rule, Targets: targets, ReplyID: replyID(m)}
+	in := item{Message: *m, Rule: rule, Targets: targets, ReplyID: replyID(m), Unscreened: p.Mode == config.VerifyOnly}
 	in.Message.ReplyToMessage = nil // don't persist another user's message
 	notice, err := e.admit(id, uid, in, p, edit)
 	if errors.Is(err, errStale) {
@@ -141,7 +142,7 @@ func (e *Engine) challenge(s models.ModerationState) *notice {
 		url := e.cfg.AntiSpam.Verification.URL + "/#request=" + request
 		button := gotgbot.KeyboardButton{Text: "点击验证 · Verify", WebApp: &gotgbot.WebAppInfo{Url: url}}
 		return &notice{
-			text: "🛡️ 请点击输入框旁的验证键盘完成验证。已暂存的消息将在验证后审核。\nTap Verify on the chat keyboard. Pending messages will be reviewed after verification.",
+			text: "🛡️ 请点击输入框旁的验证键盘完成验证。验证期间已暂存的消息无需重发。\nTap Verify on the chat keyboard. No need to resend queued messages.",
 			opts: &gotgbot.SendMessageOpts{ReplyMarkup: gotgbot.ReplyKeyboardMarkup{Keyboard: [][]gotgbot.KeyboardButton{{button}}, ResizeKeyboard: true}},
 		}
 	}
@@ -149,7 +150,7 @@ func (e *Engine) challenge(s models.ModerationState) *notice {
 	url := strings.TrimRight(e.cfg.AntiSpam.Turnstile.PublicURL, "/") + "/verify?s=" + session
 	button := gotgbot.InlineKeyboardButton{Text: "点击验证 · Verify", WebApp: &gotgbot.WebAppInfo{Url: url}}
 	return &notice{
-		text: "🛡️ 首次联系请完成人机验证，已暂存的消息将在验证后审核。\nPlease verify to continue. Pending messages will be reviewed after verification.",
+		text: "🛡️ 首次联系请完成人机验证，验证期间已暂存的消息无需重发。\nPlease verify to continue. No need to resend queued messages.",
 		opts: &gotgbot.SendMessageOpts{ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{button}}}},
 	}
 }
@@ -226,7 +227,7 @@ func (e *Engine) admit(id uuid.UUID, uid int64, in item, p config.Protection, ed
 		return nil, err
 	}
 	established = established || s.Trusted
-	risky := !start && (in.Rule != "" || antispam.Extract(&in.Message).Risky)
+	risky := !start && p.Mode != config.VerifyOnly && (in.Rule != "" || antispam.Extract(&in.Message).Risky)
 	gated := s.Session != "" || needsCheck(p, s, established, risky, now)
 	if start && !gated {
 		n := &notice{text: "请直接发送你的消息。\nSend your message here."}
@@ -289,7 +290,7 @@ func (e *Engine) admit(id uuid.UUID, uid int64, in item, p config.Protection, ed
 	} else {
 		s.Due = min(now+2000, box.Started+6000)
 		s.PayloadUntil = now + day
-		if p.Mode == "off" || established && !risky && len(box.Pending) == 1 {
+		if p.Mode == config.VerifyOnly || p.Mode == "off" || established && !risky && len(box.Pending) == 1 {
 			s.Due = now
 		}
 	}
@@ -348,7 +349,7 @@ func (e *Engine) HandleReceipt(ctx context.Context, id uuid.UUID, m *gotgbot.Mes
 		return err
 	}
 	return e.prompt(ctx, id, m.From.Id, &notice{
-		text: "✅ 验证成功。已暂存的消息会继续审核，无需重发。\nVerified. Pending messages will be reviewed; no need to resend.",
+		text: "✅ 验证成功。已暂存的消息无需重发。\nVerified. No need to resend queued messages.",
 		opts: &gotgbot.SendMessageOpts{ReplyMarkup: gotgbot.ReplyKeyboardRemove{RemoveKeyboard: true}},
 	})
 }
@@ -369,6 +370,10 @@ func (e *Engine) redeem(id uuid.UUID, uid int64, nonce string) error {
 	} else if blocked {
 		return errSession
 	}
+	p, err := e.policy(id)
+	if err != nil {
+		return err
+	}
 	now := e.clock().UnixMilli()
 	if s.Expires <= now {
 		return errSession
@@ -379,7 +384,10 @@ func (e *Engine) redeem(id uuid.UUID, uid int64, nonce string) error {
 	s.Forced = false
 	s.VerifiedUntil = now + 90*day
 	if len(box.Pending) > 0 {
-		s.Due = now + 2000
+		s.Due = now
+		if p.Mode != config.VerifyOnly {
+			s.Due += 2000
+		}
 		s.PayloadUntil = now + day
 		box.Started = now
 	}

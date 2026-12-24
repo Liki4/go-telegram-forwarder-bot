@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go-telegram-forwarder-bot/internal/service/adfilter"
+	"go-telegram-forwarder-bot/internal/service/antispam"
 	"go-telegram-forwarder-bot/internal/service/message"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -97,7 +98,7 @@ func (s *Service) reviewGuestInbound(ctx context.Context, b *gotgbot.Bot, m *got
 			if !s.config.AdFilter.Enabled {
 				return false, ""
 			}
-			return s.containsAdContent(m)
+			return antispam.LegacyRule(m)
 		},
 		notifyRule: func(reason string) { s.notifyRuleBlock(b, m, reason) },
 		llmEnabled: func() (bool, error) {

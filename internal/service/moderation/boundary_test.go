@@ -123,7 +123,7 @@ func TestEditedHoldCannotBeReleasedByStaleReview(t *testing.T) {
 	}
 	m := msg(1, "new text")
 	m.EditDate = 20
-	if err := f.Receive(context.Background(), f.id, m, nil, "", true); err != nil {
+	if err := f.Receive(context.Background(), f.id, m, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.Manage(f.id, 1, "allow", 42, s.Version); err != nil {

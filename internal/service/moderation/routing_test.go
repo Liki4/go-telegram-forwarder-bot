@@ -15,14 +15,15 @@ import (
 // Use the real delivery and mapping layer. Only the Telegram transport is local.
 func TestPendingReplyResolvesOnlyAfterParentDelivery(t *testing.T) {
 	for _, tc := range []struct {
-		options, method string
-		broken          bool
+		mode, options, method string
+		broken                bool
 	}{
-		{"", "forwardMessage:", false},
-		{`{"privacy":"protected"}`, "sendMessage:", false},
-		{`{"privacy":"protected"}`, "sendMessage:", true},
+		{"strict", "", "forwardMessage:", false},
+		{"strict", `{"privacy":"protected"}`, "sendMessage:", false},
+		{"strict", `{"privacy":"protected"}`, "sendMessage:", true},
+		{"verify_only", `{"privacy":"anonymous"}`, "forwardMessage:", false},
 	} {
-		f := newFixture(t, "strict")
+		f := newFixture(t, tc.mode)
 		if tc.options != "" {
 			if err := f.db.Model(&models.ForwarderBot{}).Where("id = ?", f.id).Update("anti_spam_options", tc.options).Error; err != nil {
 				t.Fatal(err)
@@ -59,8 +60,12 @@ func TestPendingReplyResolvesOnlyAfterParentDelivery(t *testing.T) {
 		if err := f.db.Order("guest_message_id").Find(&mappings).Error; err != nil || len(mappings) != 2 || mappings[0].GuestMessageID != 1 || mappings[1].GuestMessageID != 2 || mappings[1].RecipientChatID != 26 {
 			t.Fatalf("missing mapping: %+v %v", mappings, err)
 		}
-		if len(f.calls) != 4 || !strings.HasPrefix(f.calls[2], tc.method) || !strings.HasPrefix(f.calls[3], tc.method) {
-			t.Fatalf("strict options %q: expected %s for both parent and reply, got %v", tc.options, tc.method, f.calls)
+		first := 2 // challenge, then profile lookup
+		if tc.mode == "verify_only" {
+			first = 1 // challenge only
+		}
+		if len(f.calls) != first+2 || !strings.HasPrefix(f.calls[first], tc.method) || !strings.HasPrefix(f.calls[first+1], tc.method) {
+			t.Fatalf("%s options %q: expected %s for both parent and reply, got %v", tc.mode, tc.options, tc.method, f.calls)
 		}
 	}
 }

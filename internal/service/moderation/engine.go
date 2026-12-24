@@ -79,10 +79,11 @@ func New(db *gorm.DB, cfg *config.Config, log *zap.Logger, forwarder Forwarder, 
 }
 
 type item struct {
-	Message gotgbot.Message
-	Targets []int64 `json:",omitempty"`
-	ReplyID int64   `json:",omitempty"`
-	Rule    string  `json:",omitempty"`
+	Message    gotgbot.Message
+	Targets    []int64 `json:",omitempty"`
+	ReplyID    int64   `json:",omitempty"`
+	Rule       string  `json:",omitempty"`
+	Unscreened bool    `json:",omitempty"` // Admitted under Verify Only; restrictions may apply again at dispatch.
 }
 
 type previous struct {

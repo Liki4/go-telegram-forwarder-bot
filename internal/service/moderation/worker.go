@@ -129,25 +129,28 @@ func (e *Engine) process(ctx context.Context, job models.ModerationState) error 
 	if needsCheck(p, s, established, false, now) {
 		return e.rechallenge(ctx, s, box)
 	}
-	modelCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	a, err := e.review(modelCtx, p, s, box, established)
-	cancel()
-	if err != nil {
-		return err
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if needsCheck(p, s, established, a.risky, now) && a.hold == "" {
-		return e.rechallenge(ctx, s, box)
-	}
-	if a.hold != "" {
-		return e.hold(&s, box, a.hold, a.retry)
+	var a assessment
+	if p.Mode != config.VerifyOnly {
+		modelCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		a, err = e.review(modelCtx, p, s, box, established)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if needsCheck(p, s, established, a.risky, now) && a.hold == "" {
+			return e.rechallenge(ctx, s, box)
+		}
+		if a.hold != "" {
+			return e.hold(&s, box, a.hold, a.retry)
+		}
 	}
 	protected := p.Privacy == "anonymous" || p.Privacy == "protected" && !established
 	denied := 0
 	for i, it := range box.Pending {
-		if a.deny[i] {
+		if p.Mode != config.VerifyOnly && a.deny[i] {
 			denied++
 			continue
 		}
@@ -175,12 +178,16 @@ func (e *Engine) process(ctx context.Context, job models.ModerationState) error 
 		}
 	}
 	n := len(box.Pending)
-	for i, it := range box.Pending {
-		f := a.input.Items[i]
-		box.History = append(box.History, previous{At: now, ID: it.Message.MessageId, Feature: f, Prints: f.Fingerprints})
-	}
-	if len(box.History) > 32 {
-		box.History = box.History[len(box.History)-32:]
+	if p.Mode == config.VerifyOnly {
+		box.History = nil
+	} else {
+		for i, it := range box.Pending {
+			f := a.input.Items[i]
+			box.History = append(box.History, previous{At: now, ID: it.Message.MessageId, Feature: f, Prints: f.Fingerprints})
+		}
+		if len(box.History) > 32 {
+			box.History = box.History[len(box.History)-32:]
+		}
 	}
 	s.Due = 0
 	s.Reason = ""

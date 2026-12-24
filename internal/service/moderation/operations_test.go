@@ -111,7 +111,7 @@ func TestEditDuringReviewInvalidatesApproval(t *testing.T) {
 	f.llm = classifier(func(ctx context.Context, data []byte) (adfilter.SessionVerdict, error) {
 		edit := msg(4, "edit")
 		edit.EditDate = 11
-		if err := f.Receive(ctx, f.id, edit, nil, "link", true); err != nil {
+		if err := f.Receive(ctx, f.id, edit, nil, true); err != nil {
 			t.Fatal(err)
 		}
 		return adfilter.SessionVerdict{Verdict: "NORMAL"}, nil

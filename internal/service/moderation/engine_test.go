@@ -110,7 +110,11 @@ func (f *fixture) state(t *testing.T) models.ModerationState {
 
 func (f *fixture) send(t *testing.T, m *gotgbot.Message, rule string, targets ...int64) {
 	t.Helper()
-	if err := f.Receive(context.Background(), f.id, m, targets, rule, false); err != nil {
+	if rule == "link" {
+		f.cfg.AdFilter.Enabled = true
+		m.Entities = []gotgbot.MessageEntity{{Type: "url"}}
+	}
+	if err := f.Receive(context.Background(), f.id, m, targets, false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -213,7 +217,9 @@ func TestEditReplacesQueuedContent(t *testing.T) {
 	f.send(t, msg(1, "one"), "")
 	m := msg(1, "https://example.com")
 	m.EditDate = 12
-	if err := f.Receive(context.Background(), f.id, m, nil, "link", true); err != nil {
+	f.cfg.AdFilter.Enabled = true
+	m.Entities = []gotgbot.MessageEntity{{Type: "url"}}
+	if err := f.Receive(context.Background(), f.id, m, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	f.flush(t)
