@@ -1,0 +1,9 @@
+{
+  "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "session": "955bb1c2-ef08-4483-afd6-ff6fd15e7f27",
+  "now": 1800000000,
+  "request": "q1.955bb1c2-ef08-4483-afd6-ff6fd15e7f27.1800000600.cVkGxrRzSMvws1mnv-MywkRonbASvuu4IWpedho6HaA",
+  "receipt": "r1.955bb1c2-ef08-4483-afd6-ff6fd15e7f27.1800000000.1800000120.hmyGFhHM4xXhNJZAgteQ86oK4ZqBmvKGFvlaYYi1448",
+  "late": "r1.955bb1c2-ef08-4483-afd6-ff6fd15e7f27.1800000590.1800000600.Ecx8gkGh6hPj78vOg87sek71L8FAzeKoZITB9l6lEIY",
+  "overlong": "r1.955bb1c2-ef08-4483-afd6-ff6fd15e7f27.1800000000.1800000121.jtJGyKhJqDkHoGQzbyx_VA4T-LUlCiN0_KC0HcJ3B18"
+}
