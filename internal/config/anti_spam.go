@@ -225,7 +225,7 @@ func ResolveProtection(cfg *Config, modeOverride, options string, aiAuthorized b
 		if o.Verification != "" && o.Verification != "required" {
 			return p, errors.New("Strict requires verification. Reset the override or select Balanced.")
 		}
-		p.Verification, p.Privacy = "required", "protected"
+		p.Verification = "required"
 	default:
 		return p, errors.New("anti_spam.mode must be off, basic, balanced or strict")
 	}

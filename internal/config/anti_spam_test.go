@@ -68,8 +68,10 @@ func TestAntiSpamConfigAndPolicy(t *testing.T) {
 		mode, opts, verification, privacy string
 		authorized, ai, profile           bool
 	}{
-		{"", "", "required", "protected", true, true, true},
-		{"", `{"ai":"on"}`, "required", "protected", false, false, true},
+		{"", "", "required", "original", true, true, true},
+		{"", `{"ai":"on"}`, "required", "original", false, false, true},
+		{"strict", `{"privacy":"protected"}`, "required", "protected", true, true, true},
+		{"strict", `{"privacy":"anonymous"}`, "required", "anonymous", true, true, true},
 		{"basic", "", "off", "original", true, false, false},
 		{"off", "", "off", "original", true, false, false},
 		{"balanced", "", "risk", "original", true, true, true},

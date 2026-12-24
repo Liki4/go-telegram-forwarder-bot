@@ -14,8 +14,20 @@ import (
 
 // Use the real delivery and mapping layer. Only the Telegram transport is local.
 func TestPendingReplyResolvesOnlyAfterParentDelivery(t *testing.T) {
-	for _, broken := range []bool{false, true} {
+	for _, tc := range []struct {
+		options, method string
+		broken          bool
+	}{
+		{"", "forwardMessage:", false},
+		{`{"privacy":"protected"}`, "sendMessage:", false},
+		{`{"privacy":"protected"}`, "sendMessage:", true},
+	} {
 		f := newFixture(t, "strict")
+		if tc.options != "" {
+			if err := f.db.Model(&models.ForwarderBot{}).Where("id = ?", f.id).Update("anti_spam_options", tc.options).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
 		f.cfg.Retry.MaxAttempts = 2
 		f.cfg.RateLimit = config.RateLimitConfig{TelegramAPI: 100, GuestMessage: 100}
 		log := zap.NewNop()
@@ -23,7 +35,7 @@ func TestPendingReplyResolvesOnlyAfterParentDelivery(t *testing.T) {
 		if err := f.db.Create(&models.Recipient{BotID: f.id, ChatID: 26, RecipientType: models.RecipientTypeUser}).Error; err != nil {
 			t.Fatal(err)
 		}
-		if broken {
+		if tc.broken {
 			if err := f.db.Exec(`CREATE TRIGGER no_mapping BEFORE INSERT ON message_mappings BEGIN SELECT RAISE(ABORT, 'mapping unavailable'); END`).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -37,7 +49,7 @@ func TestPendingReplyResolvesOnlyAfterParentDelivery(t *testing.T) {
 		}
 		f.flush(t)
 		f.flush(t)
-		if broken {
+		if tc.broken {
 			if s := f.state(t); !s.Held || s.Reason != "unmapped_delivery" || len(f.calls) != 3 {
 				t.Fatalf("unsafe retry: %s %v", s.Reason, f.calls)
 			}
@@ -47,8 +59,8 @@ func TestPendingReplyResolvesOnlyAfterParentDelivery(t *testing.T) {
 		if err := f.db.Order("guest_message_id").Find(&mappings).Error; err != nil || len(mappings) != 2 || mappings[0].GuestMessageID != 1 || mappings[1].GuestMessageID != 2 || mappings[1].RecipientChatID != 26 {
 			t.Fatalf("missing mapping: %+v %v", mappings, err)
 		}
-		if len(f.calls) != 4 || !strings.HasPrefix(f.calls[2], "sendMessage:") || !strings.HasPrefix(f.calls[3], "sendMessage:") {
-			t.Fatalf("original source exposed: %v", f.calls)
+		if len(f.calls) != 4 || !strings.HasPrefix(f.calls[2], tc.method) || !strings.HasPrefix(f.calls[3], tc.method) {
+			t.Fatalf("strict options %q: expected %s for both parent and reply, got %v", tc.options, tc.method, f.calls)
 		}
 	}
 }
