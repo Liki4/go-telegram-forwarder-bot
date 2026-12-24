@@ -27,6 +27,15 @@ type Result struct {
 // NewJudge builds a Judge from configuration. Returns (nil, nil) when the
 // feature is not configured — callers should treat nil as "disabled globally".
 func NewJudge(cfg *config.LLMAdFilterConfig, proxy *config.ProxyConfig, logger *zap.Logger) (Judge, error) {
+	return newProvider(cfg, proxy, logger, false)
+}
+
+type llmProvider interface {
+	Judge
+	complete(context.Context, completionRequest) (string, error)
+}
+
+func newProvider(cfg *config.LLMAdFilterConfig, proxy *config.ProxyConfig, logger *zap.Logger, session bool) (llmProvider, error) {
 	if cfg == nil || cfg.Provider == "" {
 		return nil, nil
 	}
@@ -42,6 +51,9 @@ func NewJudge(cfg *config.LLMAdFilterConfig, proxy *config.ProxyConfig, logger *
 		return nil, fmt.Errorf("build http client for llm judge: %w", err)
 	}
 
+	if session {
+		httpClient.CheckRedirect = preventSessionRedirect
+	}
 	switch strings.ToLower(cfg.Provider) {
 	case "anthropic", "claude":
 		return newAnthropicJudge(cfg, httpClient, logger)

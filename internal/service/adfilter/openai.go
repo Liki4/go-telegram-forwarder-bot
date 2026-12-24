@@ -26,7 +26,7 @@ type openAIJudge struct {
 	logger     *zap.Logger
 }
 
-func newOpenAIJudge(cfg *config.LLMAdFilterConfig, httpClient *http.Client, logger *zap.Logger) Judge {
+func newOpenAIJudge(cfg *config.LLMAdFilterConfig, httpClient *http.Client, logger *zap.Logger) llmProvider {
 	base := strings.TrimRight(cfg.BaseURL, "/")
 	if base == "" {
 		base = "https://api.openai.com/v1"
@@ -52,18 +52,20 @@ type thinkingParam struct {
 }
 
 type openAIRequest struct {
-	Model          string            `json:"model"`
-	MaxTokens      int               `json:"max_tokens"`
-	Temperature    float64           `json:"temperature"`
-	Seed           *int              `json:"seed,omitempty"`
-	Thinking       *thinkingParam    `json:"thinking,omitempty"`
-	ResponseFormat map[string]string `json:"response_format"`
-	Messages       []openAIMessage   `json:"messages"`
+	Model               string            `json:"model"`
+	MaxTokens           int               `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int               `json:"max_completion_tokens,omitempty"`
+	Temperature         *float64          `json:"temperature,omitempty"`
+	Seed                *int              `json:"seed,omitempty"`
+	Thinking            *thinkingParam    `json:"thinking,omitempty"`
+	ResponseFormat      map[string]string `json:"response_format"`
+	Messages            []openAIMessage   `json:"messages"`
 }
 
 type openAIMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	Refusal string `json:"refusal,omitempty"`
 }
 
 type openAIResponse struct {
@@ -82,19 +84,25 @@ type openAIResponse struct {
 // otherwise unusable model output returns an error wrapping
 // errUnusableCompletion; transport/HTTP/API errors propagate as themselves.
 func (j *openAIJudge) complete(ctx context.Context, request completionRequest) (string, error) {
-	seed := 0
-	body, err := json.Marshal(openAIRequest{
+	payload := openAIRequest{
 		Model:          j.model,
 		MaxTokens:      int(request.MaxTokens),
-		Temperature:    0,
-		Seed:           &seed,
-		Thinking:       &thinkingParam{Type: "disabled"},
 		ResponseFormat: map[string]string{"type": "json_object"},
 		Messages: []openAIMessage{
 			{Role: "system", Content: request.System},
 			{Role: "user", Content: request.User},
 		},
-	})
+	}
+	if !request.Session {
+		seed, temperature := 0, 0.0
+		payload.Seed, payload.Temperature = &seed, &temperature
+		payload.Thinking = &thinkingParam{Type: "disabled"}
+	} else if strings.HasPrefix(strings.ToLower(j.model), "deepseek-v4") || strings.HasPrefix(j.endpoint, "https://api.deepseek.com/") {
+		payload.Thinking = &thinkingParam{Type: "disabled"}
+	} else if strings.HasPrefix(j.endpoint, "https://api.openai.com/") {
+		payload.MaxCompletionTokens, payload.MaxTokens = payload.MaxTokens, 0
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("marshal openai request: %w", err)
 	}
@@ -136,6 +144,9 @@ func (j *openAIJudge) complete(ctx context.Context, request completionRequest) (
 	}
 
 	choice := decoded.Choices[0]
+	if request.Session && (len(decoded.Choices) != 1 || choice.FinishReason != "stop" || choice.Message.Refusal != "") {
+		return "", errUnusableCompletion
+	}
 
 	// Truncated response means the output is unreliable.
 	if choice.FinishReason == "length" {

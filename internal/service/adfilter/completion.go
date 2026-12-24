@@ -21,6 +21,7 @@ type completionRequest struct {
 	User      string
 	Schema    map[string]any
 	MaxTokens int64
+	Session   bool // v2 only: strict stop checks and provider-specific wire options
 }
 
 // completionFunc abstracts one concrete model call. Implementations reuse

@@ -49,7 +49,7 @@ type anthropicJudge struct {
 	logger   *zap.Logger
 }
 
-func newAnthropicJudge(cfg *config.LLMAdFilterConfig, httpClient *http.Client, logger *zap.Logger) (Judge, error) {
+func newAnthropicJudge(cfg *config.LLMAdFilterConfig, httpClient *http.Client, logger *zap.Logger) (llmProvider, error) {
 	opts := []option.RequestOption{
 		option.WithAPIKey(cfg.APIKey),
 		option.WithHTTPClient(httpClient),
@@ -80,13 +80,9 @@ func (j *anthropicJudge) complete(ctx context.Context, request completionRequest
 	callCtx, cancel := context.WithTimeout(ctx, j.timeout)
 	defer cancel()
 
-	resp, err := j.client.Beta.Messages.New(callCtx, anthropic.BetaMessageNewParams{
-		Model:       anthropic.Model(j.model),
-		MaxTokens:   request.MaxTokens,
-		Temperature: anthropic.Float(0),
-		Thinking: anthropic.BetaThinkingConfigParamUnion{
-			OfDisabled: &anthropic.BetaThinkingConfigDisabledParam{},
-		},
+	params := anthropic.BetaMessageNewParams{
+		Model:        anthropic.Model(j.model),
+		MaxTokens:    request.MaxTokens,
 		OutputFormat: anthropic.BetaJSONSchemaOutputFormat(request.Schema),
 		System: []anthropic.BetaTextBlockParam{{
 			Text: request.System,
@@ -94,9 +90,17 @@ func (j *anthropicJudge) complete(ctx context.Context, request completionRequest
 		Messages: []anthropic.BetaMessageParam{
 			anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(request.User)),
 		},
-	})
+	}
+	if !request.Session {
+		params.Temperature = anthropic.Float(0)
+		params.Thinking.OfDisabled = &anthropic.BetaThinkingConfigDisabledParam{}
+	}
+	resp, err := j.client.Beta.Messages.New(callCtx, params)
 	if err != nil {
 		return "", fmt.Errorf("anthropic messages.new: %w", err)
+	}
+	if request.Session && resp.StopReason != anthropic.BetaStopReasonEndTurn {
+		return "", errUnusableCompletion
 	}
 
 	// Truncated response means the output is unreliable.
@@ -113,8 +117,13 @@ func (j *anthropicJudge) complete(ctx context.Context, request completionRequest
 	var rawJSON string
 	for _, block := range resp.Content {
 		if tb, ok := block.AsAny().(anthropic.BetaTextBlock); ok {
+			if request.Session && (rawJSON != "" || tb.Text == "") {
+				return "", errUnusableCompletion
+			}
 			rawJSON = tb.Text
-			break
+			if !request.Session {
+				break
+			}
 		}
 	}
 	if rawJSON == "" {
