@@ -16,6 +16,7 @@ import (
 	"go-telegram-forwarder-bot/internal/service/adfilter"
 	"go-telegram-forwarder-bot/internal/service/antispam"
 	"go-telegram-forwarder-bot/internal/service/message"
+	"go-telegram-forwarder-bot/internal/service/verification"
 	"go-telegram-forwarder-bot/internal/utils"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -42,6 +43,7 @@ type Engine struct {
 	clock         func() time.Time
 	llm, decision adfilter.SessionClassifier
 	profiles      *adfilter.ProfileResolver
+	protocol      *verification.Protocol
 	locks         [128]sync.Mutex
 	ingress       ingressBudget
 }
@@ -60,8 +62,16 @@ func New(db *gorm.DB, cfg *config.Config, log *zap.Logger, forwarder Forwarder, 
 	if err != nil {
 		return nil, err
 	}
+	var protocol *verification.Protocol
+	if remote := cfg.AntiSpam.Verification; remote.URL != "" {
+		protocol, err = verification.NewProtocol(remote.Secret)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &Engine{
-		db: db, cfg: cfg, key: key, logger: log,
+		protocol: protocol,
+		db:       db, cfg: cfg, key: key, logger: log,
 		forwarder: forwarder, blacklisted: blocked, clock: time.Now,
 		llm: llm, decision: decision,
 		profiles: adfilter.NewProfileResolver(5*time.Minute, 3*time.Second),

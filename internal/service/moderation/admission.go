@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"go-telegram-forwarder-bot/internal/service/adfilter"
 	"sort"
 	"strings"
 	"sync"
@@ -12,6 +11,7 @@ import (
 
 	"go-telegram-forwarder-bot/internal/config"
 	"go-telegram-forwarder-bot/internal/models"
+	"go-telegram-forwarder-bot/internal/service/adfilter"
 	"go-telegram-forwarder-bot/internal/service/antispam"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -135,7 +135,17 @@ type notice struct {
 	opts *gotgbot.SendMessageOpts
 }
 
-func (e *Engine) challenge(session string) *notice {
+func (e *Engine) challenge(s models.ModerationState) *notice {
+	if e.protocol != nil {
+		request := e.protocol.Request(s.Session, time.UnixMilli(s.Expires))
+		url := e.cfg.AntiSpam.Verification.URL + "/#request=" + request
+		button := gotgbot.KeyboardButton{Text: "点击验证 · Verify", WebApp: &gotgbot.WebAppInfo{Url: url}}
+		return &notice{
+			text: "🛡️ 请点击输入框旁的验证键盘完成验证。已暂存的消息将在验证后审核。\nTap Verify on the chat keyboard. Pending messages will be reviewed after verification.",
+			opts: &gotgbot.SendMessageOpts{ReplyMarkup: gotgbot.ReplyKeyboardMarkup{Keyboard: [][]gotgbot.KeyboardButton{{button}}, ResizeKeyboard: true}},
+		}
+	}
+	session := s.Session
 	url := strings.TrimRight(e.cfg.AntiSpam.Turnstile.PublicURL, "/") + "/verify?s=" + session
 	button := gotgbot.InlineKeyboardButton{Text: "点击验证 · Verify", WebApp: &gotgbot.WebAppInfo{Url: url}}
 	return &notice{
@@ -219,7 +229,11 @@ func (e *Engine) admit(id uuid.UUID, uid int64, in item, p config.Protection, ed
 	risky := !start && (in.Rule != "" || antispam.Extract(&in.Message).Risky)
 	gated := s.Session != "" || needsCheck(p, s, established, risky, now)
 	if start && !gated {
-		return &notice{text: "请直接发送你的消息。\nSend your message here."}, nil
+		n := &notice{text: "请直接发送你的消息。\nSend your message here."}
+		if e.protocol != nil {
+			n.opts = &gotgbot.SendMessageOpts{ReplyMarkup: gotgbot.ReplyKeyboardRemove{RemoveKeyboard: true}}
+		}
+		return n, nil
 	}
 	limit := 32
 	if gated {
@@ -243,7 +257,7 @@ func (e *Engine) admit(id uuid.UUID, uid int64, in item, p config.Protection, ed
 		}
 		if !edit && s.Session != "" && now-s.Prompted >= minute {
 			s.Prompted = now
-			n := e.challenge(s.Session)
+			n := e.challenge(s)
 			n.text = "Pending limit reached. This message was not queued.\n" + n.text
 			return n, e.save(&s, box)
 		}
@@ -270,7 +284,7 @@ func (e *Engine) admit(id uuid.UUID, uid int64, in item, p config.Protection, ed
 		s.PayloadUntil = s.Expires
 		if s.Prompted == 0 || now-s.Prompted >= minute {
 			s.Prompted = now
-			n = e.challenge(s.Session)
+			n = e.challenge(s)
 		}
 	} else {
 		s.Due = min(now+2000, box.Started+6000)
@@ -284,7 +298,7 @@ func (e *Engine) admit(id uuid.UUID, uid int64, in item, p config.Protection, ed
 
 func (e *Engine) session(nonce string) (models.ModerationState, error) {
 	var s models.ModerationState
-	if nonce == "" {
+	if e.protocol != nil || nonce == "" {
 		return s, errSession
 	}
 	r := e.db.Select("bot_id", "user_id", "version").Where("session = ? AND expires > ?", nonce, e.clock().UnixMilli()).Limit(1).Find(&s)
@@ -313,15 +327,50 @@ func (e *Engine) Consume(nonce string) error {
 	if err != nil {
 		return err
 	}
-	mu := e.lock(s.UserID)
+	return e.redeem(s.BotID, s.UserID, nonce)
+}
+
+// HandleReceipt trusts the actual Telegram update for identity, never the
+// browser's button text, payload fields, or a client-supplied Telegram ID.
+func (e *Engine) HandleReceipt(ctx context.Context, id uuid.UUID, m *gotgbot.Message) error {
+	if e.protocol == nil || m == nil || m.WebAppData == nil || m.From == nil || m.From.IsBot || m.From.Id <= 0 || m.Chat.Type != "private" || m.Chat.Id != m.From.Id || m.SenderChat != nil || m.EditDate != 0 {
+		return nil
+	}
+	nonce, ok := e.protocol.VerifyReceipt(m.WebAppData.Data, e.clock())
+	if !ok {
+		return nil
+	}
+	err := e.redeem(id, m.From.Id, nonce)
+	if errors.Is(err, errSession) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return e.prompt(ctx, id, m.From.Id, &notice{
+		text: "✅ 验证成功。已暂存的消息会继续审核，无需重发。\nVerified. Pending messages will be reviewed; no need to resend.",
+		opts: &gotgbot.SendMessageOpts{ReplyMarkup: gotgbot.ReplyKeyboardRemove{RemoveKeyboard: true}},
+	})
+}
+
+func (e *Engine) redeem(id uuid.UUID, uid int64, nonce string) error {
+	mu := e.lock(uid)
 	mu.Lock()
 	defer mu.Unlock()
-	if blocked, err := e.blacklisted(s.BotID, s.UserID); blocked || err != nil {
+	s, box, err := e.load(id, uid)
+	if err != nil {
+		return err
+	}
+	if s.Session != nonce || s.Expires <= e.clock().UnixMilli() {
 		return errSession
 	}
-	s, box, err := e.load(s.BotID, s.UserID)
+	if blocked, err := e.blacklisted(id, uid); err != nil {
+		return err
+	} else if blocked {
+		return errSession
+	}
 	now := e.clock().UnixMilli()
-	if err != nil || s.Session != nonce || s.Expires <= now {
+	if s.Expires <= now {
 		return errSession
 	}
 	s.Session = ""
@@ -335,8 +384,15 @@ func (e *Engine) Consume(nonce string) error {
 		box.Started = now
 	}
 	if err = e.save(&s, box); err != nil {
-		return errSession
+		if errors.Is(err, errStale) {
+			return errSession
+		}
+		return err
 	}
-	e.record(s, "verified", "turnstile", 1)
+	backend := "turnstile"
+	if e.protocol != nil {
+		backend = "worker"
+	}
+	e.record(s, "verified", backend, 1)
 	return nil
 }

@@ -27,7 +27,7 @@ func (s *Service) ModerationEnabled() bool { return s.moderation != nil }
 func (s *Service) SetModeration(engine *moderation.Engine) { s.moderation = engine }
 
 func (s *Service) HandleGuestEdit(ctx context.Context, m *gotgbot.Message) error {
-	if s.moderation == nil {
+	if s.moderation == nil || m == nil || m.WebAppData != nil {
 		return nil
 	}
 	return s.receiveV2(ctx, m, nil, true)
@@ -455,6 +455,13 @@ func (s *Service) HandleMessage(ctx context.Context, b *gotgbot.Bot, update *ext
 		return nil
 	}
 	message := update.EffectiveMessage
+	// Keyboard Mini Apps return a service update, never user text to relay.
+	if message.WebAppData != nil {
+		if s.moderation == nil {
+			return nil
+		}
+		return s.moderation.HandleReceipt(ctx, s.botID, message)
+	}
 	chatID := message.Chat.Id
 	userID := message.From.Id
 	messageID := message.MessageId

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,11 +29,17 @@ type DecisionConfig struct {
 	Shadow  bool   `mapstructure:"shadow"`
 }
 
+type VerificationConfig struct {
+	URL    string `mapstructure:"url"`
+	Secret string `mapstructure:"secret" json:"-"`
+}
+
 type AntiSpamConfig struct {
-	Mode      string          `mapstructure:"mode"` // Empty: original ad_filter / llm_ad_filter pipeline.
-	Turnstile TurnstileConfig `mapstructure:"turnstile"`
-	Decision  DecisionConfig  `mapstructure:"decision"`
-	legacyLLM bool
+	Verification VerificationConfig `mapstructure:"verification"`
+	Mode         string             `mapstructure:"mode"` // Empty: original ad_filter / llm_ad_filter pipeline.
+	Turnstile    TurnstileConfig    `mapstructure:"turnstile"`
+	Decision     DecisionConfig     `mapstructure:"decision"`
+	legacyLLM    bool
 }
 
 // Resolve exact ${NAME} references only. Never include the value in an error.
@@ -78,7 +85,17 @@ func loadAntiSpam(cfg *Config) error {
 	if a.Mode == "" {
 		return nil
 	}
+	if viper.InConfig("anti_spam.verification") {
+		if viper.InConfig("anti_spam.turnstile") {
+			return errors.New("configure either anti_spam.verification (Worker) or anti_spam.turnstile (built-in), not both")
+		}
+		if a.Verification.URL == "" || a.Verification.Secret == "" {
+			return errors.New("anti_spam.verification requires url and secret")
+		}
+	}
 	for name, value := range map[string]*string{
+		"verification.url":     &a.Verification.URL,
+		"verification.secret":  &a.Verification.Secret,
 		"turnstile.site_key":   &a.Turnstile.SiteKey,
 		"turnstile.secret_key": &a.Turnstile.SecretKey,
 		"turnstile.public_url": &a.Turnstile.PublicURL,
@@ -111,6 +128,13 @@ func validateAntiSpam(cfg *Config) error {
 	a := &cfg.AntiSpam
 	if a.Mode == "" {
 		return nil
+	}
+	if v := &a.Verification; *v != (VerificationConfig{}) {
+		secret, err := hex.DecodeString(v.Secret)
+		if !validEndpoint(v.URL, true) || err != nil || len(secret) != 32 {
+			return errors.New("anti_spam.verification requires an HTTPS origin and a 64-character hex secret")
+		}
+		v.URL = strings.TrimSuffix(v.URL, "/")
 	}
 	t := &a.Turnstile
 	if t.PublicURL != "" || t.SecretKey != "" || t.SiteKey != "" {
@@ -187,7 +211,8 @@ func ResolveProtection(cfg *Config, modeOverride, options string, aiAuthorized b
 	if err != nil {
 		return p, err
 	}
-	hasTurnstile := a.Turnstile.PublicURL != "" && a.Turnstile.SiteKey != "" && a.Turnstile.SecretKey != ""
+	hasTurnstile := (a.Verification.URL != "" && a.Verification.Secret != "") ||
+		(a.Turnstile.PublicURL != "" && a.Turnstile.SiteKey != "" && a.Turnstile.SecretKey != "")
 	switch p.Mode {
 	case "", "off":
 		return p, nil

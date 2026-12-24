@@ -13,6 +13,23 @@ import (
 	"go.uber.org/zap"
 )
 
+func TestWorkerOnlyDoesNotBindHTTP(t *testing.T) {
+	var cfg config.Config
+	cfg.AntiSpam.Mode = "strict"
+	cfg.AntiSpam.Verification = config.VerificationConfig{URL: "https://verify.example.org", Secret: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"}
+	cfg.AntiSpam.Turnstile.ListenAddr = "127.0.0.1:0"
+	if web, err := startVerification(&cfg, &moderation.Engine{}, zap.NewNop()); err != nil || web != nil {
+		t.Fatal("worker enabled listener")
+	}
+	cfg.AntiSpam.Turnstile.PublicURL = "https://conflict.example.org"
+	if web, err := startVerification(&cfg, &moderation.Engine{}, zap.NewNop()); err == nil || web != nil {
+		if web != nil {
+			web.Close()
+		}
+		t.Fatal("mixed verification unexpectedly started")
+	}
+}
+
 func TestVerificationListenerIsOptionalAndStrict(t *testing.T) {
 	var cfg config.Config
 	srv, err := startVerification(&cfg, nil, zap.NewNop())

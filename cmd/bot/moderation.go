@@ -17,6 +17,9 @@ import (
 // a misconfigured listener must fail startup, not leave every guest stranded.
 func startVerification(cfg *config.Config, engine *moderation.Engine, log *zap.Logger) (*http.Server, error) {
 	t := cfg.AntiSpam.Turnstile
+	if cfg.AntiSpam.Verification.URL != "" && t.PublicURL != "" {
+		return nil, errors.New("verification backends are mutually exclusive")
+	}
 	if engine == nil || t.PublicURL == "" {
 		return nil, nil
 	}

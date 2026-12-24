@@ -211,7 +211,7 @@ func (e *Engine) rechallenge(ctx context.Context, s models.ModerationState, box 
 	if err := e.save(&s, box); err != nil {
 		return err
 	}
-	n := e.challenge(s.Session)
+	n := e.challenge(s)
 	e.record(s, "challenge", "policy", 1)
 	b := e.Bot(s.BotID)
 	if b == nil {
