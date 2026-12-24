@@ -217,7 +217,23 @@ ad_filter:
 
 ## Anti-Spam v2
 
-不写 `anti_spam` 保留旧版规则、LLM 开关、资料检查和失败放行行为。**显式添加** `anti_spam.mode` 才会切换到 v2 的私聊 Guest 管道。只用本地检测时写 `anti_spam: {mode: basic}` 即可。已有 `llm_ad_filter` 的公开双向 Bot 推荐添加：
+不写 `anti_spam` 保留旧版规则、LLM 开关、资料检查和失败放行行为。**显式添加** `anti_spam.mode` 才会切换到 v2 的私聊 Guest 管道。只用本地检测时写 `anti_spam: {mode: basic}` 即可。Strict 支持以下两种验证方式，**二选一**，原有 `llm_ad_filter` 可以保留。
+
+**推荐：无状态 Cloudflare Worker，Bot 只出站。** 需要 `v0.1.1` 或更新的 Bot；`v0.1.0` 只支持下方内置模式。先按 [Worker 说明](workers/verification/README.md) 配好域名、Turnstile 和独立共享密钥，再切换 Bot 配置：
+
+```yaml
+anti_spam:
+  mode: strict
+  verification:
+    url: https://verify.example.com
+    secret: ${VERIFICATION_SECRET}
+```
+
+从旧配置升级时，`ad_filter.enabled: true` 仍会禁止交付含链接、提及、按钮或 ViaBot 的消息。原有 `llm_ad_filter` 可以原样保留；如需启用 v2 资料检查，将原块中的 `profile_bait.mode` 设为 `block`（不要再添加 `anti_spam.llm`）。确认允许资料参与审核后再开启。模型调用仍受每个 Bot 的 AI 授权控制。
+
+验证按钮在私聊回复键盘中。页面和 Siteverify 都运行于 Cloudflare；Go 端既不启动验证 HTTP 监听，也无需 Ingress、Tunnel 或 Cloudflare API Token。仅在收到合法的 Telegram 服务消息、核对 Bot 和访客并消费会话后才恢复审核，以 Bot 私聊确认消息为准。该模式不依赖 `initData`，不能证明实际点击者一定是账号本人。不要将验证链接转发给他人。
+
+**备选：内置 HTTP 服务（兼容 v0.1.0）。** 使用消息下方的 Inline Keyboard，需将 HTTPS 入口反代到应用：
 
 ```yaml
 anti_spam:

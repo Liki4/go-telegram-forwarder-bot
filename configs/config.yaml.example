@@ -52,15 +52,19 @@ proxy:
 
 # Optional Anti-Spam v2. Omit the entire block for legacy behavior.
 # basic: local only. balanced: risk-based verification if configured.
-# strict: first-contact verification required. Expose /verify and /verify/app.js
-# via HTTPS, preserve the query string, and disable access logs for this path.
+# strict: first-contact verification required. Choose ONE backend.
 # anti_spam:
 #   mode: strict
-#   turnstile:
-#     public_url: https://verify.example.com
-#     site_key: ${TURNSTILE_SITE_KEY}
-#     secret_key: ${TURNSTILE_SECRET_KEY}
-#     # listen_addr: ":8080"
+#   # Worker: no inbound port. Deploy workers/verification first.
+#   verification:
+#     url: https://verify.example.com
+#     secret: ${VERIFICATION_SECRET}  # independent 32 random bytes as 64 hex digits
+#   # OR built-in HTTP: proxy /verify and /verify/app.js over HTTPS.
+#   # turnstile:
+#   #   public_url: https://verify.example.com
+#   #   site_key: ${TURNSTILE_SITE_KEY}
+#   #   secret_key: ${TURNSTILE_SECRET_KEY}
+#   #   listen_addr: ":8080"
 #   # Optional; use either this llm block OR the legacy llm_ad_filter below.
 #   # Each bot still needs Superuser authorization in /manage → Anti-Spam.
 #   llm:
