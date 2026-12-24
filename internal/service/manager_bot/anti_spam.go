@@ -62,10 +62,14 @@ func (s *Service) handleProtection(ctx context.Context, b *gotgbot.Bot, update *
 
 func (s *Service) applyProtection(bot *models.ForwarderBot, action string, super bool) (string, error) {
 	page := "view"
+	// Inheriting the deployment preset must not bypass the same permission check.
+	if !super && (action == config.VerifyOnly || action == "inherit" && s.config.AntiSpam.Mode == config.VerifyOnly) {
+		return "", errors.New("Only a superuser can enable Verify Only.")
+	}
 	switch action {
 	case "inherit":
 		bot.AntiSpamMode = ""
-	case "off", "basic", "balanced", "strict":
+	case "off", "basic", "balanced", "strict", config.VerifyOnly:
 		bot.AntiSpamMode = action
 	case "grant", "revoke":
 		if !super {
@@ -185,6 +189,9 @@ func (s *Service) protectionMenu(bot *models.ForwarderBot, page string, super bo
 	text := "🛡 Anti-Spam · @" + bot.Name + "\n"
 	if err != nil {
 		text += "⚠ Settings unavailable: " + err.Error()
+	} else if p.Mode == config.VerifyOnly {
+		text += "Protection: Verify Only\nVerification: required\nContent filtering: Off\nAI: Off\nProfile inspection: Off\nForward privacy: original\nSaved overrides are inactive."
+		page = "view"
 	} else {
 		ai := "Off (preset or override)"
 		switch {
@@ -240,7 +247,12 @@ func (s *Service) protectionMenu(bot *models.ForwarderBot, page string, super bo
 		mode := func(m string) gotgbot.InlineKeyboardButton { return button(selected(m, bot.AntiSpamMode == m), m) }
 		row(mode("off"), mode("basic"))
 		row(mode("balanced"), mode("strict"))
-		row(button(selected("Use deployment default", bot.AntiSpamMode == ""), "inherit"))
+		if super {
+			row(button(selected("Verify Only", bot.AntiSpamMode == config.VerifyOnly), config.VerifyOnly))
+		}
+		if super || s.config.AntiSpam.Mode != config.VerifyOnly {
+			row(button(selected("Use deployment default", bot.AntiSpamMode == ""), "inherit"))
+		}
 		if super {
 			if bot.LLMAdFilterEnabled {
 				row(button("Revoke AI access", "revoke"))
@@ -248,7 +260,9 @@ func (s *Service) protectionMenu(bot *models.ForwarderBot, page string, super bo
 				row(button("Authorize AI access", "grant"))
 			}
 		}
-		row(button("Advanced settings", "advanced"))
+		if p.Mode != config.VerifyOnly || err != nil {
+			row(button("Advanced settings", "advanced"))
+		}
 		row(gotgbot.InlineKeyboardButton{Text: "Back", CallbackData: "bot:view:" + id})
 	}
 	return text, keys

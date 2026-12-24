@@ -125,6 +125,26 @@ func TestProtectionCallbacks(t *testing.T) {
 	if err != nil || p.Privacy != "anonymous" || !p.Restrictions["links"] {
 		t.Fatalf("lost restrictions: %+v %v", p, err)
 	}
+	if v := click(10, "verify_only"); v.AntiSpamMode != "balanced" || !strings.Contains(client.notice, "Turnstile") {
+		t.Fatal("enabled Verify Only without a verification backend", client.notice)
+	}
+	cfg.AntiSpam.Verification = config.VerificationConfig{URL: "https://verify.example.org", Secret: strings.Repeat("aa", 32)}
+	cfg.AdFilter.Enabled = true
+	if v := click(11, "verify_only"); v.AntiSpamMode != "balanced" || !strings.Contains(client.notice, "superuser") {
+		t.Fatal("manager bypassed content restrictions", client.notice)
+	}
+	cfg.AntiSpam.Mode = "verify_only"
+	if v := click(11, "inherit"); v.AntiSpamMode != "balanced" || !strings.Contains(client.notice, "superuser") {
+		t.Fatal("manager bypassed restrictions via deployment default", client.notice)
+	}
+	cfg.AntiSpam.Mode = "basic"
+	before := v.AntiSpamOptions
+	if v := click(10, "verify_only"); v.AntiSpamMode != "verify_only" || v.AntiSpamOptions != before || !v.LLMAdFilterEnabled || !strings.Contains(client.text, "Verification: required") || !strings.Contains(client.text, "AI: Off") || strings.Contains(client.text, "Global ad restrictions also apply") {
+		t.Fatalf("verify_only not applied or preferences lost: %s", client.text)
+	}
+	if v := click(10, "balanced"); v.AntiSpamOptions != before || !strings.Contains(client.text, "Forward privacy: anonymous") || !strings.Contains(client.text, "AI: Enabled") {
+		t.Fatalf("settings not restored: %s", client.text)
+	}
 	if v := click(11, "reset"); v.AntiSpamOptions != "" || !v.LLMAdFilterEnabled {
 		t.Fatal("reset not scoped to customizations")
 	}
@@ -144,7 +164,7 @@ func TestProtectionCallbacks(t *testing.T) {
 		t.Fatal("failed to inherit")
 	}
 	var n int64
-	if err := db.Model(&models.AuditLog{}).Where("resource_id = ?", record.ID).Count(&n).Error; err != nil || n != 7 {
+	if err := db.Model(&models.AuditLog{}).Where("resource_id = ?", record.ID).Count(&n).Error; err != nil || n != 9 {
 		t.Fatalf("audit count %d %v", n, err)
 	}
 }
