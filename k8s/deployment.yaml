@@ -93,6 +93,8 @@ stringData:
       url: ""
       username: ""
       password: ""
+    # With v0.1.4 or newer, use mode: verify_only
+    # instead of strict for verification without automatic content filtering.
     # Worker option (requires a newer build than v0.1.0): deploy the Worker
     # first and inject VERIFICATION_SECRET below. No Service/Ingress needed.
     # anti_spam:
@@ -333,7 +335,7 @@ spec:
     spec:
       containers:
       - name: bot
-        image: registry.cn-hongkong.aliyuncs.com/liki4/go_telegram_forwarder_bot:v0.1.3
+        image: registry.cn-hongkong.aliyuncs.com/liki4/go_telegram_forwarder_bot:v0.1.4
         imagePullPolicy: Always
         env:
         - name: CONFIG_PATH
