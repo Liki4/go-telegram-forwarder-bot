@@ -52,7 +52,10 @@ proxy:
 
 # Optional Anti-Spam v2. Omit the entire block for legacy behavior.
 # basic: local only. balanced: risk-based verification if configured.
-# strict: first-contact verification required. Choose ONE backend.
+# strict: first-contact verification plus content checks. Choose ONE backend.
+# verify_only: require verification, then forward originals without ad_filter,
+# AI, profile inspection, fingerprints, content restrictions or batch delay.
+# Existing per-bot presets override this deployment default.
 # anti_spam:
 #   mode: strict
 #   # Worker: no inbound port. Deploy workers/verification first.

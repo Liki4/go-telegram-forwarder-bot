@@ -217,7 +217,7 @@ ad_filter:
 
 ## Anti-Spam v2
 
-不写 `anti_spam` 保留旧版规则、LLM 开关、资料检查和失败放行行为。**显式添加** `anti_spam.mode` 才会切换到 v2 的私聊 Guest 管道。只用本地检测时写 `anti_spam: {mode: basic}` 即可。Strict 支持以下两种验证方式，**二选一**，原有 `llm_ad_filter` 可以保留。
+不写 `anti_spam` 保留旧版规则、LLM 开关、资料检查和失败放行行为。**显式添加** `anti_spam.mode` 才会切换到 v2 的私聊 Guest 管道。只用本地检测时写 `anti_spam: {mode: basic}` 即可。`strict` 和 `verify_only` 支持以下两种验证方式，**二选一**，原有 `llm_ad_filter` 可以保留。
 
 **推荐：无状态 Cloudflare Worker，Bot 只出站。** 需要 `v0.1.1` 或更新的 Bot；`v0.1.0` 只支持下方内置模式。先按 [Worker 说明](workers/verification/README.md) 配好域名、Turnstile 和独立共享密钥，再切换 Bot 配置：
 
@@ -229,9 +229,9 @@ anti_spam:
     secret: ${VERIFICATION_SECRET}
 ```
 
-从旧配置升级时，`ad_filter.enabled: true` 仍会禁止交付含链接、提及、按钮或 ViaBot 的消息。原有 `llm_ad_filter` 可以原样保留；如需启用 v2 资料检查，将原块中的 `profile_bait.mode` 设为 `block`（不要再添加 `anti_spam.llm`）。确认允许资料参与审核后再开启。模型调用仍受每个 Bot 的 AI 授权控制。
+除 `verify_only` 外，从旧配置升级时，`ad_filter.enabled: true` 仍会禁止交付含链接、提及、按钮或 ViaBot 的消息。原有 `llm_ad_filter` 可以原样保留；如需启用 v2 资料检查，将原块中的 `profile_bait.mode` 设为 `block`（不要再添加 `anti_spam.llm`）。确认允许资料参与审核后再开启。模型调用仍受每个 Bot 的 AI 授权控制。
 
-验证按钮在私聊回复键盘中。页面和 Siteverify 都运行于 Cloudflare；Go 端既不启动验证 HTTP 监听，也无需 Ingress、Tunnel 或 Cloudflare API Token。仅在收到合法的 Telegram 服务消息、核对 Bot 和访客并消费会话后才恢复审核，以 Bot 私聊确认消息为准。该模式不依赖 `initData`，不能证明实际点击者一定是账号本人。不要将验证链接转发给他人。
+验证按钮在私聊回复键盘中。页面和 Siteverify 都运行于 Cloudflare；Go 端既不启动验证 HTTP 监听，也无需 Ingress、Tunnel 或 Cloudflare API Token。仅在收到合法的 Telegram 服务消息、核对 Bot 和访客并消费会话后才恢复处理，以 Bot 私聊确认消息为准。该模式不依赖 `initData`，不能证明实际点击者一定是账号本人。不要将验证链接转发给他人。
 
 **备选：内置 HTTP 服务（兼容 v0.1.0）。** 使用消息下方的 Inline Keyboard，需将 HTTPS 入口反代到应用：
 
@@ -247,7 +247,7 @@ anti_spam:
 1. 使用 `v0.1.0` 或更新版本的程序或镜像（`v0.0.8` 不包含 v2）。先备份数据库，保留原有固定 `encryption_key`。程序启动时迁移表。单实例运行，Kubernetes 更新建议 `Recreate`，不要同时运行两个长轮询进程。
 2. 创建 Cloudflare Turnstile **Managed** 组件，允许验证域名。设置上面两个环境变量。将该域名的 HTTPS `/verify` 和 `/verify/app.js` 反代到 Bot 的 `:8080`（`turnstile.listen_addr` 可覆盖）；保留查询串，不记录请求体和查询串，不缓存验证页面。`public_url` 只写 HTTPS origin。未配置组件时不启动 Web 服务。参考 [部署清单](k8s/deployment.yaml) 和 [可选 Service / Ingress](k8s/verification.yaml.example)。
 3. 重启后检查启动日志 `Anti-Spam v2 enabled`。在 ManagerBot `/manage` 或 `/mybots` 选 Bot → Anti-Spam；Manager 可切换预设和高级覆盖，只有 Superuser 能授权 AI。已有授权沿用 `LLMAdFilterEnabled`；配置模型不等于已授权。统计展示过去 24 小时的实际结果，不代表端点预检或广告准确率。
-4. 先用测试 Bot 验证：新账号 `/start` 或直接发消息 → 点 **Verify** → Telegram 内打开页面。未通过时接收者应收不到任何消息，成功后原消息仍要审核。再分别测试正常提问、回复待交付的消息、链接+名片+贴纸、模型故障和重启。检查 `/review` 及接收者实际收件，不要只看返回码。上线前需实测目标客户端和网络能访问 Cloudflare。
+4. 先用测试 Bot 验证：新账号 `/start` 或直接发消息 → 点 **Verify** → Telegram 内打开页面。未通过时接收者应收不到任何消息，成功后 `strict` 仍审核原消息，`verify_only` 则直接安排转发。再分别测试正常提问、回复待交付的消息、链接+名片+贴纸、模型故障和重启。检查 `/review` 及接收者实际收件，不要只看返回码。上线前需实测目标客户端和网络能访问 Cloudflare。
 
 | 预设 | 行为 |
 |---|---|
@@ -255,10 +255,16 @@ anti_spam:
 | `basic` | 本地会话、归一化文本、媒体和人工确认的广告指纹，无外部审核 |
 | `balanced` | 增加资料和已授权 AI；配置 Turnstile 后按风险触发验证 |
 | `strict` | 必须配置 Turnstile；陌生访客强制验证、加强组合识别，审核通过后默认原始转发 |
+| `verify_only` | 只做 Turnstile 准入，跳过所有广告过滤并原始转发 |
+
+**只测试 Turnstile**：保留验证配置，将 `anti_spam.mode` 改成 `verify_only` 并重启。单个 Bot 的已选预设优先于全局默认；Superuser 可通过 ManagerBot `/manage` → 选择 Bot → Anti-Spam → **Verify Only** 即时切换，也可选择 **Use deployment default** 恢复继承。需要 `v0.1.4` 或更新版本的 Bot，无需更换 Worker 或密钥。
+
+- 即使已启用 `ad_filter`、`llm_ad_filter`、Decision（包括影子模式）或高级内容限制，此模式也不检查内容、资料、历史特征或指纹，不记录新的内容特征，不因广告隔离消息。**通过验证的广告也会原始转发**，包括链接和名片。不会套用已保存的 `protected` 或 `anonymous` 偏好；切回原模式后恢复原有设置和授权。
+- 保留已有验证、老访客豁免、人工黑名单、入口和 Telegram API 限流、验证前暂存、回复映射和投递重试。取消 2～6 秒聚合等待，仍经持久化队列调度；已隔离的会话不会自动释放，切换前可用 `/review` 处理。`/review` 的 24 小时统计是每个 Bot 的挑战数和验证成功数，跨模式累计，未完成不代表广告。
 
 **准入与路由**：验证按 Bot 和 Telegram 用户隔离，验证有效 90 天。近三个月有入向映射且至少两条不同出向回复，或被手动信任的访客，可免首次验证。验证不授予信任。验证前最多暂存 10 条、合计 64 KiB 序列化消息，10 分钟过期；不会提前请求 Bio、下载文件或调用模型。`/start` 本身不转发。v2 的自动审核限私聊 Guest；群组仍可作为 Recipient 回复，不把群内普通消息当作已验证访客私信。
 
-**审核**：默认等 2 秒静默、最多聚合 6 秒（不含排队和模型耗时），结合最近 10 分钟、最多 32 条历史特征。已有正常交流的低风险消息可走快速通道。硬限制消息不交付，但仍参与组合判断。能识别频道来源、自定义 Emoji、贴纸、名片、投票、清单等结构；文件指纹只识别相同文件，**没有 OCR、二维码解码或图片语义识别**。可疑批次、模型不确定或重试耗尽进入临时隔离，期间不再接收该访客的新消息。不会由模型自动永久封禁。服务关停不会把 v2 待审消息直接放行。
+**内容审核模式**：默认等 2 秒静默、最多聚合 6 秒（不含排队和模型耗时），结合最近 10 分钟、最多 32 条历史特征。已有正常交流的低风险消息可走快速通道。硬限制消息不交付，但仍参与组合判断。能识别频道来源、自定义 Emoji、贴纸、名片、投票、清单等结构；文件指纹只识别相同文件，**没有 OCR、二维码解码或图片语义识别**。可疑批次、模型不确定或重试耗尽进入临时隔离，期间不再接收该访客的新消息。不会由模型自动永久封禁。服务关停不会把 v2 待审消息直接放行。
 
 **模型**：见 [完整可选配置](configs/config.yaml.example)。`anti_spam.llm` 与旧 `llm_ad_filter` 二选一。v2 使用严格 JSON 判定，不使用旧的正文截断和问候语白名单。复用旧 LLM 配置时，只有旧 `profile_bait.mode: block` 允许 v2 资料检查；`observe` 不会升级为实际拦截。选择新 `anti_spam.llm` 时，启用资料检查和 AI 可能向该模型发送有界的昵称、用户名、Bio、个人频道元数据及近期消息特征。消息联系人号码不作为模型字段，常见联系方式尽力脱敏，不能保证完全匿名。可在 Advanced settings 关闭资料或 AI。Turnstile 在浏览器执行挑战，后端向 Cloudflare 提交验证令牌，不提交消息或 Telegram 身份数据。
 
