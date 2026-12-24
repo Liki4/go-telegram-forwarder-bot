@@ -18,6 +18,9 @@ func Migrate(db *gorm.DB) error {
 		&models.BlacklistApprovalMessage{},
 		&models.MessageMapping{},
 		&models.AuditLog{},
+		&models.ModerationState{},
+		&models.ModerationEvent{},
+		&models.SpamFingerprint{},
 	); err != nil {
 		return err
 	}
