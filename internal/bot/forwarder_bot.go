@@ -99,9 +99,10 @@ func (fb *ForwarderBot) Start(ctx context.Context) error {
 	}
 	dp.AddHandlerToGroup(handler, 0)
 
-	// Start polling
+	// Polling requires removing the webhook even when v2 keeps pending updates.
 	err := fb.updater.StartPolling(fb.bot, &ext.PollingOpts{
-		DropPendingUpdates: !fb.service.ModerationEnabled(),
+		EnableWebhookDeletion: true,
+		DropPendingUpdates:    !fb.service.ModerationEnabled(),
 	})
 	if err != nil {
 		return err
