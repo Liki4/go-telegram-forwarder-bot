@@ -12,6 +12,7 @@ import (
 	"go-telegram-forwarder-bot/internal/service/blacklist"
 	"go-telegram-forwarder-bot/internal/service/forwarder_bot"
 	"go-telegram-forwarder-bot/internal/service/message"
+	"go-telegram-forwarder-bot/internal/service/moderation"
 	"go-telegram-forwarder-bot/internal/service/statistics"
 	"go-telegram-forwarder-bot/internal/utils"
 
@@ -21,6 +22,7 @@ import (
 
 // BotManagerParams contains all dependencies for creating a BotManager
 type BotManagerParams struct {
+	Moderation                   *moderation.Engine
 	Ctx                          context.Context
 	BotRepo                      repository.BotRepository
 	RecipientRepo                repository.RecipientRepository
@@ -45,6 +47,7 @@ type BotManagerParams struct {
 
 // BotManager manages the lifecycle of all ForwarderBot instances
 type BotManager struct {
+	moderation                   *moderation.Engine
 	bots                         map[uuid.UUID]*ForwarderBot
 	mu                           sync.RWMutex
 	ctx                          context.Context
@@ -79,6 +82,7 @@ func NewBotManager(params BotManagerParams) (*BotManager, error) {
 	}
 
 	return &BotManager{
+		moderation:                   params.Moderation,
 		bots:                         make(map[uuid.UUID]*ForwarderBot),
 		ctx:                          params.Ctx,
 		botRepo:                      params.BotRepo,
@@ -206,6 +210,8 @@ func (bm *BotManager) startBot(botID uuid.UUID) error {
 		return fmt.Errorf("failed to create ForwarderBot service: %w", err)
 	}
 
+	forwarderBotService.SetModeration(bm.moderation)
+
 	// Create ForwarderBot instance
 	forwarderBot, err := NewForwarderBotFromEncrypted(
 		botModel.Token,
@@ -268,9 +274,9 @@ func (bm *BotManager) StopBot(botID interface{}) error {
 
 func (bm *BotManager) stopBot(botID uuid.UUID) error {
 	bm.mu.Lock()
-	defer bm.mu.Unlock()
-
 	bot, exists := bm.bots[botID]
+	delete(bm.bots, botID)
+	bm.mu.Unlock()
 	if !exists {
 		bm.logger.Debug("Bot is not running",
 			zap.String("bot_id", botID.String()))
@@ -282,9 +288,6 @@ func (bm *BotManager) stopBot(botID uuid.UUID) error {
 
 	// Stop the bot
 	bot.Stop()
-
-	// Remove from map
-	delete(bm.bots, botID)
 
 	bm.logger.Info("ForwarderBot stopped successfully",
 		zap.String("bot_id", botID.String()))
@@ -315,19 +318,17 @@ func (bm *BotManager) GetAllBots() []*ForwarderBot {
 // StopAll stops all running bots
 func (bm *BotManager) StopAll() {
 	bm.mu.Lock()
-	defer bm.mu.Unlock()
+	bots := bm.bots
+	bm.bots = make(map[uuid.UUID]*ForwarderBot)
+	bm.mu.Unlock()
 
-	bm.logger.Debug("Stopping all ForwarderBots",
-		zap.Int("bot_count", len(bm.bots)))
-
-	for botID, bot := range bm.bots {
+	bm.logger.Debug("Stopping all ForwarderBots", zap.Int("bot_count", len(bots)))
+	for botID, bot := range bots {
 		bm.logger.Debug("Stopping ForwarderBot",
 			zap.String("bot_id", botID.String()))
 		bot.Stop()
 	}
 
-	// Clear the map
-	bm.bots = make(map[uuid.UUID]*ForwarderBot)
 }
 
 // Wait waits for all bot goroutines to finish

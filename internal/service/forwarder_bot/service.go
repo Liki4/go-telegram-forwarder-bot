@@ -12,6 +12,7 @@ import (
 	"go-telegram-forwarder-bot/internal/service/adfilter"
 	"go-telegram-forwarder-bot/internal/service/blacklist"
 	"go-telegram-forwarder-bot/internal/service/message"
+	"go-telegram-forwarder-bot/internal/service/moderation"
 	"go-telegram-forwarder-bot/internal/service/statistics"
 	"go-telegram-forwarder-bot/internal/utils"
 
@@ -21,7 +22,30 @@ import (
 	"go.uber.org/zap"
 )
 
+func (s *Service) ModerationEnabled() bool { return s.moderation != nil }
+
+func (s *Service) SetModeration(engine *moderation.Engine) { s.moderation = engine }
+
+func (s *Service) HandleGuestEdit(ctx context.Context, m *gotgbot.Message) error {
+	if s.moderation == nil {
+		return nil
+	}
+	return s.receiveV2(ctx, m, nil, true)
+}
+
+func (s *Service) receiveV2(ctx context.Context, m *gotgbot.Message, targets []int64, edit bool) error {
+	if m == nil || m.From == nil {
+		return nil
+	}
+	var rule string
+	if s.config.AdFilter.Enabled {
+		_, rule = s.containsAdContent(m)
+	}
+	return s.moderation.Receive(ctx, s.botID, m, targets, rule, edit)
+}
+
 type Service struct {
+	moderation                   *moderation.Engine
 	botID                        uuid.UUID
 	botRepo                      repository.BotRepository
 	recipientRepo                repository.RecipientRepository
@@ -445,7 +469,7 @@ func (s *Service) HandleMessage(ctx context.Context, b *gotgbot.Bot, update *ext
 		zap.Int64("message_id", messageID),
 		zap.Int64("user_id", userID),
 		zap.Int64("chat_id", chatID),
-		zap.String("text", message.Text),
+		zap.Int("text_bytes", len(message.Text)),
 		zap.Bool("is_reply", message.ReplyToMessage != nil))
 
 	// Check if message is a system message (e.g., user joined/left, chat title changed, etc.)
@@ -463,7 +487,7 @@ func (s *Service) HandleMessage(ctx context.Context, b *gotgbot.Bot, update *ext
 		s.logger.Debug("Message is a command, delegating to HandleCommand",
 			zap.String("bot_id", s.botID.String()),
 			zap.Int64("message_id", messageID),
-			zap.String("command", message.Text))
+			zap.Int("command_bytes", len(message.Text)))
 		return s.HandleCommand(ctx, b, update)
 	}
 
@@ -567,6 +591,11 @@ func (s *Service) HandleReply(ctx context.Context, b *gotgbot.Bot, update *ext.C
 		return nil
 	}
 
+	if len(mappings) == 0 && s.moderation != nil {
+		// A reply to an unverified or pending message has no mapping yet. Keep
+		// the evidence and resolve the parent only after successful delivery.
+		return s.receiveV2(ctx, replyMessage, nil, false)
+	}
 	if len(mappings) == 0 {
 		s.logger.Debug("No message mappings found for guest reply",
 			zap.String("bot_id", s.botID.String()),
@@ -605,7 +634,7 @@ func (s *Service) HandleReply(ctx context.Context, b *gotgbot.Bot, update *ext.C
 			zap.Int64("recipient_chat_id", target),
 			zap.Error(err))
 	})
-	return s.reviewGuestInbound(ctx, b, replyMessage, approve)
+	return s.reviewGuestInbound(ctx, b, replyMessage, approve, targets...)
 }
 
 func (s *Service) HandleCommand(ctx context.Context, b *gotgbot.Bot, update *ext.Context) error {
@@ -626,8 +655,11 @@ func (s *Service) HandleCommand(ctx context.Context, b *gotgbot.Bot, update *ext
 		zap.String("bot_id", s.botID.String()),
 		zap.Int64("user_id", userID),
 		zap.Int64("chat_id", chatID),
-		zap.String("command", command))
+		zap.Int("command_bytes", len(command)))
 
+	if handled, err := s.moderationCommand(ctx, b, update.EffectiveMessage); handled {
+		return err
+	}
 	switch {
 	case strings.HasPrefix(command, "/help"):
 		s.logger.Debug("Handling /help command",
@@ -740,7 +772,7 @@ func (s *Service) HandleCommand(ctx context.Context, b *gotgbot.Bot, update *ext
 		s.logger.Debug("Unknown command received",
 			zap.Int64("user_id", userID),
 			zap.Int64("chat_id", chatID),
-			zap.String("command", command))
+			zap.Int("command_bytes", len(command)))
 		_, err := b.SendMessage(update.EffectiveChat.Id, "Unknown command. Use /help for available commands.", nil)
 		return err
 	}

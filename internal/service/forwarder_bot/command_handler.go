@@ -382,6 +382,9 @@ func (s *Service) handleHelp(ctx context.Context, b *gotgbot.Bot, update *ext.Co
 		helpText += "*/stats* - View bot statistics\n"
 	}
 
+	if isManager && s.moderation != nil {
+		helpText += "\n*Anti-Spam (private chat):*\n/review - Queue and statistics\n/review <id> - Review a guest\n/allow <id> <version> or /discard <id> - Resolve a hold\n/trust, /untrust, /reverify <id> - Manage a guest\n/spam or /unspam - Mark a recent message by reply\n"
+	}
 	helpText += "\n*Blacklist Management:*\n"
 	// Only show /ban command if user is not a pure guest
 	if !isPureGuest {

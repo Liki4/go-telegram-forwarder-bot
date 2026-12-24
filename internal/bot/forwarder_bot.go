@@ -101,7 +101,7 @@ func (fb *ForwarderBot) Start(ctx context.Context) error {
 
 	// Start polling
 	err := fb.updater.StartPolling(fb.bot, &ext.PollingOpts{
-		DropPendingUpdates: true,
+		DropPendingUpdates: !fb.service.ModerationEnabled(),
 	})
 	if err != nil {
 		return err
@@ -174,6 +174,10 @@ func (h *forwarderUpdateHandler) HandleUpdate(b *gotgbot.Bot, ctx *ext.Context) 
 		return err
 	}
 
+	if update.EditedMessage != nil && h.service != nil {
+		return h.service.HandleGuestEdit(h.ctx, update.EditedMessage)
+	}
+
 	// Handle messages
 	if update.Message != nil {
 		message := update.Message
@@ -193,7 +197,7 @@ func (h *forwarderUpdateHandler) HandleUpdate(b *gotgbot.Bot, ctx *ext.Context) 
 			zap.Int64("message_id", messageID),
 			zap.Int64("user_id", userID),
 			zap.Int64("chat_id", chatID),
-			zap.String("text", text),
+			zap.Int("text_bytes", len(text)),
 			zap.Bool("is_reply", message.ReplyToMessage != nil),
 			zap.Bool("is_command", text != "" && strings.HasPrefix(text, "/")))
 
@@ -201,17 +205,17 @@ func (h *forwarderUpdateHandler) HandleUpdate(b *gotgbot.Bot, ctx *ext.Context) 
 			h.logger.Debug("Processing command",
 				zap.Int64("user_id", userID),
 				zap.Int64("chat_id", chatID),
-				zap.String("command", text))
+				zap.Int("command_bytes", len(text)))
 			err := h.service.HandleCommand(h.ctx, b, ctx)
 			if err != nil {
 				h.logger.Debug("Command handling completed with error",
 					zap.Int64("user_id", userID),
-					zap.String("command", text),
+					zap.Int("command_bytes", len(text)),
 					zap.Error(err))
 			} else {
 				h.logger.Debug("Command handling completed successfully",
 					zap.Int64("user_id", userID),
-					zap.String("command", text))
+					zap.Int("command_bytes", len(text)))
 			}
 			return err
 		}

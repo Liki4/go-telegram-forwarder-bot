@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
@@ -19,9 +20,11 @@ import (
 	"go-telegram-forwarder-bot/internal/logger"
 	"go-telegram-forwarder-bot/internal/repository"
 	"go-telegram-forwarder-bot/internal/service"
+	"go-telegram-forwarder-bot/internal/service/adfilter"
 	"go-telegram-forwarder-bot/internal/service/blacklist"
 	"go-telegram-forwarder-bot/internal/service/manager_bot"
 	"go-telegram-forwarder-bot/internal/service/message"
+	"go-telegram-forwarder-bot/internal/service/moderation"
 	"go-telegram-forwarder-bot/internal/service/statistics"
 )
 
@@ -150,12 +153,21 @@ func main() {
 	managerNotifier := service.NewManagerNotifier(managerBotInstance.GetBot(), botRepo, userRepo, log)
 	messageForwarder.SetManagerNotifier(managerNotifier)
 
-	// Optional LLM ad-filter judge + batcher. Both stay nil when
-	// llm_ad_filter is not configured — in that case the per-bot Superuser
-	// toggle is a no-op and no LLM calls happen.
-	llmBatcher, err := buildLLMBatcher(cfg, log)
-	if err != nil {
-		log.Fatal("Failed to build LLM ad-filter judge", zap.Error(err))
+	// A missing anti_spam block retains the original per-bot opt-ins.
+	var engine *moderation.Engine
+	var llmBatcher *adfilter.Batcher
+	if cfg.AntiSpam.Mode != "" {
+		engine, err = moderation.New(db, cfg, log, messageForwarder, blacklistService.IsBlacklisted)
+		if err != nil {
+			log.Fatal("Failed to initialize Anti-Spam v2", zap.Error(err))
+		}
+		managerBotService.SetProtectionStatus(engine.Status)
+		log.Info("Anti-Spam v2 enabled", zap.String("default_mode", cfg.AntiSpam.Mode))
+	} else {
+		llmBatcher, err = buildLLMBatcher(cfg, log)
+		if err != nil {
+			log.Fatal("Failed to build LLM ad-filter judge", zap.Error(err))
+		}
 	}
 
 	// Monitor Redis connection in runtime (if enabled)
@@ -167,6 +179,7 @@ func main() {
 
 	// Create BotManager for dynamic bot lifecycle management
 	botManager, err := bot.NewBotManager(bot.BotManagerParams{
+		Moderation:                   engine,
 		Ctx:                          ctx,
 		BotRepo:                      botRepo,
 		RecipientRepo:                recipientRepo,
@@ -195,6 +208,19 @@ func main() {
 	// Set BotManager for ManagerBot service to enable dynamic bot management
 	managerBotService.SetBotManager(botManager)
 
+	if engine != nil {
+		engine.Bot = func(id uuid.UUID) *gotgbot.Bot {
+			fb, ok := botManager.GetBot(id)
+			if !ok {
+				return nil
+			}
+			return fb.GetBot()
+		}
+	}
+	web, err := startVerification(cfg, engine, log)
+	if err != nil {
+		log.Fatal("Failed to bind verification HTTP listener", zap.Error(err))
+	}
 	// Load all ForwarderBots from database and start them
 	if err := botManager.LoadAllBots(); err != nil {
 		log.Warn("Failed to load some ForwarderBots", zap.Error(err))
@@ -202,6 +228,10 @@ func main() {
 
 	// Start all bots
 	var wg sync.WaitGroup
+	if engine != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); engine.Run(ctx) }()
+	}
 
 	// Start ManagerBot
 	wg.Add(1)
@@ -221,10 +251,14 @@ func main() {
 
 	log.Info("Shutting down...")
 
-	// Flush any pending LLM ad-filter batches BEFORE stopping the bots —
-	// FlushAll fail-opens (forwards without judging) so buffered messages
-	// are not lost. Doing this first lets the forward calls go through
-	// while the bot clients are still alive.
+	if web != nil {
+		shutdown, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := web.Shutdown(shutdown); err != nil {
+			log.Warn("Verification shutdown timeout", zap.Error(err))
+		}
+		stop()
+	}
+	// Only the legacy pipeline has in-memory callbacks. V2 resumes from SQL.
 	if llmBatcher != nil {
 		llmBatcher.FlushAll()
 	}

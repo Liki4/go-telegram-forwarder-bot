@@ -63,7 +63,13 @@ func guestReplyApproval(targets []int64, send func(context.Context, int64) error
 
 // reviewGuestInbound applies the same moderation to ordinary guest messages and
 // mapped guest replies. Approval retains the caller's original forwarding route.
-func (s *Service) reviewGuestInbound(ctx context.Context, b *gotgbot.Bot, m *gotgbot.Message, approve func(context.Context) error) error {
+func (s *Service) reviewGuestInbound(ctx context.Context, b *gotgbot.Bot, m *gotgbot.Message, approve func(context.Context) error, targets ...int64) error {
+	if s.moderation != nil {
+		return s.receiveV2(ctx, m, targets, false)
+	}
+	if s.config != nil && s.config.AntiSpam.Mode != "" {
+		return fmt.Errorf("anti-spam v2 not initialized")
+	}
 	if m == nil || m.From == nil {
 		return nil
 	}
